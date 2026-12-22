@@ -1,5 +1,6 @@
 import { hostileProfiles, soundLabels, weapons } from '../data/combat'
 import { shotChance } from './combat'
+import { missions } from '../data/operations'
 import { containerNames, fieldItems, siteStyles } from '../data/expedition'
 import { resources } from '../data/resources'
 import { surfaceRadiation, surfaceZones, weatherCatalog } from '../data/surface'
@@ -51,6 +52,7 @@ export const fieldPanel = `
           <span><i class="legend-sound"></i> 声波</span><span><i class="legend-heat"></i> 辐射热点</span><span><i class="legend-exit"></i> 撤离区</span>
           <span>点击相邻地格或使用方向键移动</span>
         </footer>
+        <p class="field-objective" id="field-objective" hidden></p>
         <div class="field-target" id="field-target"></div>
         <p class="field-notice" id="field-notice" role="status"></p>
       </section>
@@ -83,6 +85,7 @@ const escape = (value: string) => value.replace(/[&<>"']/g, char => ({
 }[char]!))
 
 const zoneIds = Object.keys(surfaceZones) as ZoneId[]
+const taskAt = (zone: ZoneId) => Object.entries(missions).flatMap(([id, task]) => task.zone === zone ? [{ id, ...task }] : [])[0]
 const tileNames: Partial<Record<Tile, string>> = {
   wall: '墙体', floor: '室内地面', asphalt: '街道', rubble: '碎砖', water: '辐射积水',
   vehicle: '废弃车辆', cover: '混凝土掩体', window: '窗玻璃', brokenWindow: '破窗',
@@ -222,7 +225,7 @@ export class ExpeditionPanel {
   }
 
   private open() {
-    if (!this.current || this.current.expedition) return
+    if (!this.current || this.current.expedition || this.current.operations.gate.raid) return
     this.preparing = true
     const open = accessibleZones(this.current)
     this.zone = open.includes(this.zone) ? this.zone : open[0] ?? 'clinic'
@@ -284,7 +287,7 @@ export class ExpeditionPanel {
     this.el('field-title').textContent = '地表出击筹备'
     this.el('field-info').textContent = `第 ${state.day} 日　·　${weatherCatalog[state.weather].name}`
     const accessible = accessibleZones(state)
-    this.el('field-zones').innerHTML = zoneIds.map(id => {
+    this.el('field-zones').innerHTML = zoneIds.filter(id => !taskAt(id) || accessible.includes(id)).map(id => {
       const zone = surfaceZones[id]
       const open = accessible.includes(id)
       return `<button type="button" class="zone-card" data-zone="${id}" aria-pressed="${id === this.zone}" data-access="${open}">
@@ -293,16 +296,21 @@ export class ExpeditionPanel {
     const zone = surfaceZones[this.zone]
     const rate = surfaceRadiation(this.zone, state.weather)
     const open = accessible.includes(this.zone)
+    const mission = taskAt(this.zone)
+    const expires = zone.access.kind === 'temporary' ? state.events.flags[zone.access.flag]?.expiresDay : undefined
+    const window = expires !== undefined ? `　·　剩余 ${expires - state.day} 天` : ''
     this.el('field-zone-details').innerHTML = open
       ? `<h3>${zone.name}</h3><p>${siteStyles[this.zone].description}</p>
-          <div class="zone-reading">危险 ${zone.danger} / 5　·　当前辐射 ${rate.toFixed(1)} μSv/h　·　${weatherCatalog[state.weather].name}</div>
+          <div class="zone-reading">危险 ${zone.danger} / 5　·　当前辐射 ${rate.toFixed(1)} μSv/h　·　${weatherCatalog[state.weather].name}${window}</div>
+          ${mission ? `<p class="field-objective">委托目标 · ${mission.name} · 需随撤离队员带回</p>` : ''}
           <div class="zone-yield"><strong>稀缺产出预览</strong><ul>${zone.specialties.map(drop =>
             `<li>${resources[drop.resource].name} <span>现有 ${state.inventory[drop.resource]}${state.inventory[drop.resource] < 2 ? ' · 紧缺' : ''}</span></li>`).join('')}</ul></div>`
       : `<h3>${zone.name}</h3><p>需要仍在有效期内的事件坐标。</p>`
     this.el('field-stock').textContent = `可领用 · 手电 ${state.armory.flashlight} · 撬棍 ${state.armory.crowbar} · 手枪 ${state.armory.pistol}／弹 ${state.armory.pistolAmmo} · 猎枪 ${state.armory.shotgun}／弹 ${state.armory.shotgunAmmo} · 滤芯 ${state.inventory.filters} · 绷带 ${state.inventory.dressings}`
     this.el('field-roster').innerHTML = state.survivors.map(person => {
       const order = this.orders.get(person.id)
-      const unable = person.faintMs > 0 || person.vitals.health <= 1
+      const guards = state.operations.gate.guards.includes(person.id)
+      const unable = guards || person.faintMs > 0 || person.vitals.health <= 1
       const kit = order ? `<div class="field-config">
         <label><input type="checkbox" data-config="light" ${order.light ? 'checked' : ''} /> 手电</label>
         <label><input type="checkbox" data-config="crowbar" ${order.crowbar ? 'checked' : ''} /> 撬棍</label>
@@ -315,7 +323,7 @@ export class ExpeditionPanel {
         <label>暗格格数 <select data-config="secure">${options([2,3,4], order.secure)}</select></label></div>` : ''
       return `<article class="field-recruit" data-roster="${escape(person.id)}"><label class="field-enlist">
         <input type="checkbox" data-config="enlist" ${order ? 'checked' : ''} ${unable || !order && this.orders.size >= 3 ? 'disabled' : ''} />
-        <strong>${escape(person.name)}</strong><span>${escape(person.occupation)} · 体力 ${Math.round(person.vitals.stamina)} · ${unable ? '暂不可出击' : person.assignment ? '暂停地下岗位' : '机动'}${person.injuries.length ? ` · ${person.injuries.map(tag => injuries[tag].name).join('、')}` : ''}</span></label>${kit}</article>`
+        <strong>${escape(person.name)}</strong><span>${escape(person.occupation)} · 体力 ${Math.round(person.vitals.stamina)} · ${guards ? '入口守卫值班' : unable ? '暂不可出击' : person.assignment ? '暂停地下岗位' : '机动'}${person.injuries.length ? ` · ${person.injuries.map(tag => injuries[tag].name).join('、')}` : ''}</span></label>${kit}</article>`
     }).join('')
     const error = loadoutError(state, this.zone, [...this.orders.values()])
     this.el('field-deploy-reason').textContent = error ?? `${this.orders.size} 名队员已就绪`
@@ -409,6 +417,12 @@ export class ExpeditionPanel {
     if (!state || !mission || !member) return
     this.el('field-title').textContent = surfaceZones[mission.zone].name
     this.el('field-info').textContent = `第 ${mission.turn} 回合　·　${weatherCatalog[mission.weather].name}　·　地表辐射 ${surfaceRadiation(mission.zone, mission.weather).toFixed(1)} μSv/h`
+    const task = taskAt(mission.zone)
+    const found = task && mission.party.some(person => person.health > 0 &&
+      person.bag.some(item => item.item === task.id))
+    const objective = this.el('field-objective')
+    objective.hidden = !task
+    objective.textContent = task ? `委托 · ${task.name}　/　${found ? '已装包，请带回站内' : '尚未回收'}` : ''
     const latest = mission.sounds.at(-1)
     if (latest?.turn === mission.turn) this.el('field-info').textContent += `　·　最后声源 ${soundLabels[latest.kind]}，强度 ${latest.radius}`
     this.el('field-sneak').setAttribute('aria-pressed', String(this.stance === 'sneak'))

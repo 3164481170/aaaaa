@@ -37,6 +37,12 @@ export const surfaceZones = {
   aidTrailer: { name: '防疫巡诊车', danger: 3, radiation: 1.7, weatherExposure: { fallout: 1.3 },
     specialties: [{ resource: 'antibiotics', quantity: [1, 3], probability: .65 }],
     access: { kind: 'temporary', flag: 'aidWindow', durationDays: 6 } },
+  coldstore: { name: '废弃疾控中心冷库', danger: 5, radiation: 2.5, weatherExposure: { fallout: 1.45 },
+    specialties: [{ resource: 'antibiotics', quantity: [1, 2], probability: .65 }],
+    access: { kind: 'temporary', flag: 'coldstoreWindow', durationDays: 5 } },
+  signalBunker: { name: '旧短波转接地下间', danger: 5, radiation: 2.2, weatherExposure: { acidRain: 1.35 },
+    specialties: [{ resource: 'precisionParts', quantity: [1, 2], probability: .7 }],
+    access: { kind: 'temporary', flag: 'signalBunkerWindow', durationDays: 6 } },
 } satisfies Record<ZoneId, SurfaceZone>
 
 export function surfaceRadiation(zone: ZoneId, weather: WeatherId): number {

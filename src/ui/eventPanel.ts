@@ -5,6 +5,10 @@ export const incomingReport = `
   <details class="panel signal-report" id="signal-report">
     <summary><span id="signal-source">门岗外围观察</span></summary>
     <div class="signal-copy" id="signal-copy"></div>
+    <div class="signal-copy radio-controls">
+      <button type="button" id="radio-listen">监听周边短波</button>
+      <p id="radio-transcript" aria-live="polite"></p>
+    </div>
   </details>
 `
 

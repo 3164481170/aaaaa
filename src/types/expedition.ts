@@ -1,3 +1,4 @@
+import type { MissionItem } from './operations'
 import type { ResourceId } from './resources'
 import type { Injury, SurvivorId } from './shelter'
 import type { WeatherId, ZoneId } from './surface'
@@ -10,7 +11,7 @@ export type Tile = 'asphalt' | 'floor' | 'wall' | 'window' | 'brokenWindow' | 'r
 export type ContainerKind = 'shelf' | 'medical' | 'safe'
 export type Gear = 'flashlight' | 'crowbar' | 'pistol' | 'shotgun' | 'pistolAmmo' | 'shotgunAmmo'
 export type Armory = Record<Gear, number>
-export type FieldItem = Gear | Extract<ResourceId,
+export type FieldItem = Gear | MissionItem | Extract<ResourceId,
   'scrap' | 'materials' | 'diesel' | 'precisionParts' | 'blueprints' | 'antibiotics' | 'leadSheets' | 'filters' | 'seeds' | 'dressings'>
 export type Pocket = 'pack' | 'secure'
 export interface Supply { item: FieldItem; amount: number }
@@ -98,6 +99,7 @@ export interface Extraction {
 
 export interface Expedition {
   random: number
+  playerShots: number
   hostiles: Hostile[]
   hotspots: Point[]
   impacts: Impact[]

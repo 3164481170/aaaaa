@@ -1,4 +1,5 @@
 import { eventIds, events, initialWorld, storySources } from '../data/events'
+import { activeFlag, applyOperation, gateThreat, operationLead } from './operations'
 import { resourceIds, resources } from '../data/resources'
 import { surfaceZones } from '../data/surface'
 import { traitNames } from '../data/survivors'
@@ -11,7 +12,7 @@ import type { ZoneId } from '../types/surface'
 
 type Report = (kind: LogKind, message: string) => void
 type EventReport = { source: string; lines: string[]; coordinates: string[] }
-type Context = { radioOnline: boolean; blackout: boolean }
+type Context = { radioOnline: boolean; blackout: boolean; dieselUsed?: number }
 
 export function newEventState(seed: number): EventState {
   return { world: { ...initialWorld }, flags: {}, pendingFlags: [], ready: [], history: {},
@@ -31,11 +32,6 @@ function pick<T>(state: EventState, list: readonly T[]): T | undefined {
   return list.length ? list[Math.floor(random(state) * list.length)] : undefined
 }
 
-function flagActive(state: Readonly<GameState>, flag: string) {
-  const entry = Object.hasOwn(state.events.flags, flag) ? state.events.flags[flag] : undefined
-  return !!entry && entry.activatedDay <= state.day && (entry.expiresDay === undefined || state.day < entry.expiresDay)
-}
-
 const alive = (state: Readonly<GameState>) => state.survivors.filter(person => person.vitals.health > 0)
 
 export function meets(state: Readonly<GameState>, conditions: readonly EventCondition[] = []): boolean {
@@ -48,7 +44,8 @@ export function meets(state: Readonly<GameState>, conditions: readonly EventCond
       case 'room': return state.rooms.some(room => room.blueprint === condition.room)
       case 'resource': return within(state.inventory[condition.resource], condition)
       case 'world': return within(state.events.world[condition.variable], condition)
-      case 'flag': return flagActive(state, condition.flag) === (condition.present ?? true)
+      case 'flag': return activeFlag(state, condition.flag) === (condition.present ?? true)
+      case 'missionItem': return state.operations.missionItems[condition.item] > 0
       case 'any': return condition.of.some(branch => meets(state, [branch]))
     }
   })
@@ -78,6 +75,7 @@ function applyEffects(state: GameState, effects: readonly EventEffect[], cast: C
         }
         break
       }
+      case 'operation': applyOperation(state, effect.action, report); break
       case 'vital':
       case 'injury': {
         const id = effect.target === 'person' ? cast.personId : cast.otherId
@@ -96,7 +94,8 @@ function advanceWorld(state: GameState, context: Context) {
   const world = state.events.world
   const exposure = state.weather === 'fallout' ? 9 : state.weather === 'acidRain' ? 3 : -3
   world.falloutIntensity = clamp(world.falloutIntensity + exposure)
-  world.externalHeat = clamp(world.externalHeat + (context.radioOnline ? 1 : -1))
+  const emissions = Math.max(0, (context.dieselUsed ?? 0) - 3)
+  world.externalHeat = clamp(world.externalHeat - 1 + Math.min(9, emissions))
   world.warlordAttention = clamp(world.warlordAttention + (world.externalHeat >= 38 ? 3 : world.externalHeat >= 23 ? 1 : -1))
   const pressure = (world.crewStress + (context.blackout ? 22 : 0)) - world.bunkerGloom
   world.bunkerGloom = clamp(world.bunkerGloom + Math.max(-4, Math.min(4, Math.round(pressure / 6))))
@@ -159,7 +158,7 @@ export function visibleEvent(state: Readonly<GameState>): VisibleEvent | null {
   const variant = spec.variants?.[pending.variant]
   return {
     key: `${pending.id}:${pending.day}`, day: pending.day, major: spec.kind !== 'daily',
-    source: spec.kind === 'story' ? storySources[spec.story] : spec.kind === 'memorial' ? '站内悼念档案' : '驻站值班记录',
+    source: spec.kind === 'story' ? storySources[spec.story] : spec.kind === 'memorial' ? '站内悼念档案' : spec.kind === 'operation' ? spec.source : '驻站值班记录',
     title: render(variant?.title ?? spec.title, pending.bindings),
     description: render(variant?.description ?? spec.description, pending.bindings),
     choices: choicesFor(pending).filter(choice => pending.choices.includes(choice.id)).map(choice => ({
@@ -168,7 +167,7 @@ export function visibleEvent(state: Readonly<GameState>): VisibleEvent | null {
   }
 }
 
-function present(state: GameState, id: EventId): boolean {
+function present(state: GameState, id: EventId, report: Report = () => {}): boolean {
   const spec = events[id]
   const variant = spec.variants?.findIndex(alternative => meets(state, alternative.when)) ?? -1
   const eligible = (spec.variants?.[variant]?.choices ?? spec.choices).filter(choice => meets(state, choice.conditions))
@@ -179,6 +178,7 @@ function present(state: GameState, id: EventId): boolean {
   }
   if (spec.kind !== 'daily') state.speed = 0
   state.events.history[id] = { lastDay: state.day, count: (state.events.history[id]?.count ?? 0) + 1 }
+  applyEffects(state, spec.onPresent ?? [], state.events.current.bindings, report)
   return true
 }
 
@@ -210,7 +210,7 @@ function dailyCandidate(state: GameState): EventId | undefined {
   return candidates.at(-1)?.id
 }
 
-export function advanceEventDay(state: GameState, context: Context, report: Report) {
+export function advanceEventDay(state: GameState, context: Context, report: Report, fallen: readonly string[] = []) {
   const campaign = state.events
   if (state.day <= campaign.lastDay || campaign.current && campaign.current.resumeSpeed !== null) return
   if (campaign.current) {
@@ -223,26 +223,39 @@ export function advanceEventDay(state: GameState, context: Context, report: Repo
   }
   advanceWorld(state, context)
   matureFlags(state, report)
-  campaign.ready.sort((a, b) => a.dueDay - b.dueDay)
-  for (const node of campaign.ready) {
-    if (campaign.history[node.id] || !meets(state, events[node.id].conditions) || !present(state, node.id)) continue
-    campaign.ready = campaign.ready.filter(entry => entry.id !== node.id)
+  if (fallen.length) {
+    presentMemorial(state, fallen)
     return
   }
+  if (gateThreat(state) && present(state, 'gateAlarm', report)) return
+  if (presentReady(state, report)) return
+  const lead = operationLead(state)
+  if (lead && present(state, lead, report)) return
   const opening = eventIds.find(id => {
     const event = events[id]
     return event.kind === 'story' && event.stage === 1 && !campaign.history[id] && meets(state, event.conditions)
   })
-  if (opening && present(state, opening)) return
+  if (opening && present(state, opening, report)) return
   const id = dailyCandidate(state)
-  if (id) present(state, id)
+  if (id) present(state, id, report)
+}
+
+export function presentReady(state: GameState, report: Report, operationsOnly = false): boolean {
+  if (state.events.current?.resumeSpeed != null || state.operations.gate.raid) return false
+  const campaign = state.events
+  campaign.ready.sort((a, b) => a.dueDay - b.dueDay)
+  const node = campaign.ready.find(entry => entry.dueDay <= state.day && !campaign.history[entry.id]
+    && (!operationsOnly || events[entry.id].kind === 'operation') && meets(state, events[entry.id].conditions))
+  if (!node || !present(state, node.id, report)) return false
+  campaign.ready = campaign.ready.filter(entry => entry !== node)
+  return true
 }
 
 export function resolveEvent(state: GameState, expectedKey: string, choiceId: string, report: Report): boolean {
   const pending = state.events.current
   if (!pending || expectedKey !== `${pending.id}:${pending.day}` || !pending.choices.includes(choiceId)) return false
   const choice = choicesFor(pending).find(option => option.id === choiceId)
-  if (!choice) return false
+  if (!choice || !meets(state, choice.conditions)) return false
   state.events.current = null
   applyEffects(state, choice.effects ?? [], pending.bindings, report)
   for (const delayed of choice.delayedFlags ?? []) {
@@ -263,7 +276,7 @@ export function resolveEvent(state: GameState, expectedKey: string, choiceId: st
 export function accessibleZones(state: Readonly<GameState>): ZoneId[] {
   return (Object.keys(surfaceZones) as ZoneId[]).filter(id => {
     const { access } = surfaceZones[id]
-    return access.kind === 'permanent' || flagActive(state, access.flag)
+    return access.kind === 'permanent' || activeFlag(state, access.flag)
   })
 }
 

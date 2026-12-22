@@ -16,7 +16,7 @@ export function populateThreats(state: Expedition) {
     { x: 19, y: 5, kind: 'patrol' }, { x: 20, y: 3, kind: 'patrol' },
     { x: 19, y: 14, kind: 'hound' },
   ]
-  for (const [i, anchor] of anchors.slice(0, danger >= 4 ? 4 : 3).entries()) {
+  for (const [i, anchor] of anchors.slice(0, danger >= 5 ? 5 : danger >= 4 ? 4 : 3).entries()) {
     const home = [...available].filter(cell => standing(state, cell)).sort((a, b) =>
       distance(a, anchor) - distance(b, anchor))[0]
     if (!home) continue

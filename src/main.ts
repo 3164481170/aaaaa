@@ -1,6 +1,7 @@
 import { ExpeditionPanel, fieldPanel } from './expedition/panel'
 import './expedition/field.css'
 import { EventPanel, incidentDialog, incomingReport } from './ui/eventPanel'
+import { defensePanel, gatePanel, missionPanel, OperationsPanel } from './ui/operationsPanel'
 import { CrewPanel, crewPanel } from './ui/crewPanel'
 import { dayDurationMs } from './data/balance'
 import { resourceIds, resources } from './data/resources'
@@ -61,6 +62,7 @@ app.innerHTML = `
             </div>
           </div>
         </div>
+        ${defensePanel}
         <div class="map-controls">
           <div class="map-tools" role="group" aria-label="剖面工具">
             <button type="button" data-mode="pan" aria-pressed="false">平移</button>
@@ -89,6 +91,8 @@ app.innerHTML = `
         <div class="room-list" id="rooms" aria-label="已登记设施"></div>
       </section>
       <aside class="sidebar" aria-label="避难所状态">
+        ${gatePanel}
+        ${missionPanel}
         ${networkPanel}
         ${crewPanel}
         <section class="panel">
@@ -129,6 +133,8 @@ const view = new SectionView(byId<HTMLCanvasElement>('section'), byId('survey'),
   (start, end, kind) => store.excavate(start, end, kind), message => { notice.textContent = message })
 const crew = new CrewPanel(app, store)
 const incidents = new EventPanel(store)
+const operations = new OperationsPanel(store, message => { notice.textContent = message })
+const expeditionEntry = byId<HTMLButtonElement>('open-expedition')
 let incoming: GameState['events']['current'] = null
 const bunker = [app.querySelector<HTMLElement>('.masthead')!, app.querySelector<HTMLElement>('main')!]
 const surface = new ExpeditionPanel(store, visible => {
@@ -210,6 +216,9 @@ store.subscribe(state => {
   incoming = state.events.current
   surface.sync(state)
   incidents.update(surface.openOnSurface ? null : incoming)
+  operations.update(state, store.radioOnline)
+  const defending = !!state.operations.gate.raid
+  expeditionEntry.disabled = defending
   view.setMap(state.excavation)
   if (lastCrew !== store.crewRevision) {
     lastCrew = store.crewRevision
@@ -220,7 +229,7 @@ store.subscribe(state => {
     construction.update(state)
     incidents.updateReport()
   }
-  running = state.speed !== 0
+  running = !defending && state.speed !== 0
   for (const [id, element] of values) {
     const quantity = id === 'power'
       ? Math.max(0, store.grid.generated + state.utilities.charge - store.grid.requested)
@@ -237,7 +246,8 @@ store.subscribe(state => {
   if (time.textContent !== clockText) time.textContent = clockText
   progress.value = state.dayProgressMs
   for (const button of buttons) {
-    const pressed = String(Number(button.dataset.speed) === state.speed)
+    button.disabled = defending
+    const pressed = String(Number(button.dataset.speed) === (defending ? 0 : state.speed))
     if (button.getAttribute('aria-pressed') !== pressed) button.setAttribute('aria-pressed', pressed)
   }
 })

@@ -1,3 +1,4 @@
+import { missions } from './operations'
 import type { Armory, ContainerKind, FieldItem, Supply } from '../types/expedition'
 import type { ZoneId } from '../types/surface'
 import { resources } from './resources'
@@ -34,6 +35,8 @@ export const fieldItems: Record<FieldItem, ItemSpec> = {
   antibiotics: { name: resources.antibiotics.name, code: '药', width: 1, height: 1, mass: 2 },
   leadSheets: { name: resources.leadSheets.name, code: '铅', width: 2, height: 2, mass: 33 },
   filters: { name: resources.filters.name, code: '滤', width: 1, height: 1, mass: 4 },
+  medicalCase: { name: missions.medicalCase.name, code: '箱', width: 2, height: 1, mass: 9 },
+  cipherTape: { name: missions.cipherTape.name, code: '带', width: 1, height: 1, mass: 3 },
   seeds: { name: resources.seeds.name, code: '种', width: 1, height: 1, mass: 2 },
   dressings: { name: '绷带／无菌敷料', code: '绷', width: 1, height: 1, mass: 2 },
 }
@@ -69,4 +72,10 @@ export const siteStyles: Record<ZoneId, SiteStyle> = {
     common: [{ item: 'materials', amount: 2 }, { item: 'scrap', amount: 1 }], westShift: 1 },
   aidTrailer: { tag: '限时坐标 · 巡诊', description: '临时诊室背后停着巡诊车。', trim: '#a17e62', floor: '#5a594d', storage: 'medical',
     common: [{ item: 'dressings', amount: 3 }, { item: 'filters', amount: 1 }], westShift: 1 },
+  coldstore: { tag: '高危 · 诊疗任务', description: '封存冷库仍有应急物资登记。带回密封诊疗箱。',
+    trim: '#89998a', floor: '#4b6260', storage: 'medical',
+    common: [{ item: 'dressings', amount: 2 }, { item: 'filters', amount: 1 }], westShift: 1 },
+  signalBunker: { tag: '高危 · 电报任务', description: '旧转接间的锁柜里存有当年的值班磁带。',
+    trim: '#9c8d71', floor: '#575349', storage: 'safe',
+    common: [{ item: 'scrap', amount: 2 }, { item: 'filters', amount: 1 }], westShift: 1 },
 }

@@ -54,7 +54,7 @@ export function validExpedition(value: unknown, roster: ReadonlySet<string>): bo
   if (!record(value) || !string(value.zone) || !Object.hasOwn(surfaceZones, value.zone) ||
     !string(value.weather) || !Object.hasOwn(weatherCatalog, value.weather) ||
     !integer(value.seed) || value.seed > 0xffffffff || !integer(value.turn) || value.turn < 1 ||
-    !integer(value.serial) || !Array.isArray(value.party) || value.party.length < 1 || value.party.length > 3 ||
+    !integer(value.serial) || !integer(value.playerShots) || value.playerShots > value.serial || !Array.isArray(value.party) || value.party.length < 1 || value.party.length > 3 ||
     !Array.isArray(value.tiles) || value.tiles.length !== fieldArea || !value.tiles.every(tile => listed(tile, allowedTiles)) ||
     !Array.isArray(value.memory) || value.memory.length !== fieldArea ||
     !value.memory.every(tile => tile === null || listed(tile, allowedTiles)) ||
@@ -120,7 +120,7 @@ export function validExpedition(value: unknown, roster: ReadonlySet<string>): bo
 
 export function migrateRound6Field(raw: unknown, roster: ReadonlySet<string>): unknown {
   if (!record(raw) || !Array.isArray(raw.party)) return raw
-  const upgraded = { ...raw, random: raw.seed, hostiles: [], hotspots: [], impacts: [], extraction: null,
+  const upgraded = { ...raw, random: raw.seed, hostiles: [], hotspots: [], impacts: [], extraction: null, playerShots: 0,
     party: raw.party.map(member => record(member) ? { ...member, armor: 12, loaded: 0, stance: 'sneak' } : member) }
   if (validExpedition(upgraded, roster)) populateThreats(upgraded as unknown as Expedition)
   return upgraded

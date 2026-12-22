@@ -1,4 +1,5 @@
 import { eventIds, events } from '../data/events'
+import { defendTurn } from '../sim/operations'
 import { starterCrew } from '../data/survivors'
 import { newExcavation } from '../sim/geology'
 import { newGame } from '../game/settlement'
@@ -55,6 +56,7 @@ export function runEventAudit(days = 30, seed = 0x5205, alternate = false) {
       const entries = new Set(isolated.events.pendingFlags)
       const choice = visible.choices[alternate ? visible.choices.length - 1 : 0]!
       resolveEvent(isolated, visible.key, choice.id, notify)
+      while (isolated.operations.gate.raid) defendTurn(isolated, 'hold', notify)
       for (const pending of isolated.events.pendingFlags) {
         if (entries.has(pending)) continue
         if (pending.next) afterDelay.set(pending.next, pending.triggerDay)
@@ -71,7 +73,7 @@ export function runEventAudit(days = 30, seed = 0x5205, alternate = false) {
   })
   const summary = {
     days, dailyTemplates: eventIds.filter(id => events[id].kind === 'daily').length,
-    dailyShown: trace.filter(row => !row.chain).length, repeated, premature, nameUnbound,
+    dailyShown: trace.filter(row => events[row.id].kind === 'daily').length, repeated, premature, nameUnbound,
     hiddenValuesChanged: JSON.stringify(worldByDay[0]?.world) !== JSON.stringify(isolated.events.world),
     chainSpans,
   }

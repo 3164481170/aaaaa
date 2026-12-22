@@ -70,6 +70,7 @@ export function attack(state: Expedition, member: FieldMember, targetId: string,
   if (member.ap < stats.ap) return `射击需要 ${stats.ap} AP。`
   member.ap -= stats.ap
   member.loaded--
+  state.playerShots++
   const damage = roll(state) * 100 < chance ? Math.max(6, stats.damage - target.armor) : 0
   target.health = Math.max(0, target.health - damage)
   target.alert = point(member)

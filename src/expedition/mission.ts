@@ -5,6 +5,7 @@ import { noise } from './noise'
 import { fieldItems, initialArmory } from '../data/expedition'
 import { resources } from '../data/resources'
 import { surfaceRadiation } from '../data/surface'
+import { creditMissionItem, recordSortie } from '../sim/operations'
 import { accessibleZones } from '../sim/eventEngine'
 import type {
   Armory, Expedition, Facing, FieldMember, Loadout, Pocket, Point, Stance,
@@ -20,6 +21,7 @@ const gearKeys = Object.keys(initialArmory) as (keyof Armory)[]
 
 export function loadoutError(state: Readonly<GameState>, zone: ZoneId, orders: readonly Loadout[]): string | null {
   if (state.expedition) return '已有外勤小队在地表。'
+  if (state.operations.gate.raid) return '请先完成入口防守。'
   if (state.events.current && state.events.current.resumeSpeed !== null) return '请先处置重大电报。'
   if (!accessibleZones(state).includes(zone)) return '区域坐标尚未开放或已经过期。'
   if (orders.length < 1 || orders.length > 3 || new Set(orders.map(order => order.survivorId)).size !== orders.length) {
@@ -29,6 +31,7 @@ export function loadoutError(state: Readonly<GameState>, zone: ZoneId, orders: r
   let filters = 0, dressings = 0
   for (const order of orders) {
     const person = state.survivors.find(person => person.id === order.survivorId)
+    if (state.operations.gate.guards.includes(order.survivorId)) return '请先从入口守卫排班中撤下外勤人员。'
     if (!person || person.vitals.health <= 1 || person.faintMs > 0) return '小队包含目前无法出击的幸存者。'
     if (![order.filters, order.dressings, order.ammo].every(amount => Number.isInteger(amount) && amount >= 0 && amount <= 12)
       || order.secure !== 2 && order.secure !== 3 && order.secure !== 4 || order.weapon === 'none' && order.ammo > 0) return '配装数量无效。'
@@ -83,7 +86,7 @@ export function deploy(state: GameState, zone: ZoneId, orders: readonly Loadout[
   }
   state.sortieCount++
   const expedition: Expedition = { ...field, zone, seed, weather: state.weather, turn: 1, serial: 0,
-    sounds: [], party, random: seed, hostiles: [], hotspots: [], impacts: [], extraction: null }
+    sounds: [], party, playerShots: 0, random: seed, hostiles: [], hotspots: [], impacts: [], extraction: null }
   populateThreats(expedition)
   rememberTerrain(expedition)
   state.expedition = expedition
@@ -328,7 +331,8 @@ export function returnExpedition(state: GameState) {
   let blueprint = false
   let beaconAllowance = wiped ? 1 : Infinity
   const credit = (item: FieldMember['bag'][number]['item'], amount: number) => {
-    if (item === 'pistolAmmo' || item === 'shotgunAmmo') state.armory[item] += amount
+    if (item === 'medicalCase' || item === 'cipherTape') creditMissionItem(state, item, amount)
+    else if (item === 'pistolAmmo' || item === 'shotgunAmmo') state.armory[item] += amount
     else if (item !== 'pistol' && item !== 'shotgun' && item !== 'flashlight' && item !== 'crowbar') {
       state.inventory[item] += amount
       if (item === 'blueprints') blueprint = true
@@ -386,7 +390,7 @@ export function returnExpedition(state: GameState) {
   state.events.flags[wiped ? 'fieldWipe' : 'fieldReturned'] = { activatedDay: state.day, expiresDay: state.day + 4 }
   const world = state.events.world
   if (fallen.length) world.bunkerGloom = Math.min(100, world.bunkerGloom + 8 + fallen.length * 3)
-  world.externalHeat = Math.min(100, world.externalHeat + (mission.impacts.some(hit => hit.kind === 'shot') ? 8 : 2))
+  recordSortie(state, mission.playerShots)
   state.expedition = null
   return { recovered: [...recovered].map(([name, quantity]) => `${name} ×${quantity}`).join('、') || '无入库物资',
     fallen, unlocked, wiped }

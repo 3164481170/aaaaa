@@ -1,10 +1,11 @@
 import type { EventDefinition, EventId } from '../../types/events'
 import { dailyEvents } from './daily'
+import { operationsEvents } from './operations'
 import { stories } from './stories'
 
 export { initialWorld, storySources } from './definitions'
 export const events: Record<EventId, EventDefinition> = {
-  ...stories, ...dailyEvents,
+  ...stories, ...dailyEvents, ...operationsEvents,
   fieldMemorial: {
     kind: 'memorial',
     title: '值班簿没有划去的名字',

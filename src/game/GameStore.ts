@@ -3,7 +3,9 @@ import type { FieldAction } from '../expedition/mission'
 import type { Loadout } from '../types/expedition'
 import type { ZoneId } from '../types/surface'
 import { surfaceZones } from '../data/surface'
-import { advanceEventDay, presentMemorial, qualitativeReport, resolveEvent, visibleEvent } from '../sim/eventEngine'
+import { advanceEventDay, presentMemorial, presentReady, qualitativeReport, resolveEvent, visibleEvent } from '../sim/eventEngine'
+import { assignGuard, defendTurn, gateCell, gateDoor, gateMaximum, listenReport, tickCrisis, workOnGate } from '../sim/operations'
+import type { DefenseAction, GateWork } from '../types/operations'
 import { professions, workStations } from '../data/survivors'
 import { CrewSimulation, crewPulse, laborFactors, workRoom } from '../sim/survivors'
 import { resourceIds } from '../data/resources'
@@ -58,7 +60,7 @@ export class GameStore {
   }
 
   advance(elapsedMs: number) {
-    if (this.state.expedition || !this.state.speed || !Number.isFinite(elapsedMs) || elapsedMs <= 0) return
+    if (this.state.expedition || this.state.operations.gate.raid || !this.state.speed || !Number.isFinite(elapsedMs) || elapsedMs <= 0) return
     let remaining = elapsedMs * this.state.speed
     let save = false
     while (remaining > 0) {
@@ -72,10 +74,17 @@ export class GameStore {
         this.state.crewPulseMs = 0
       }
       if (midnight) {
+        const beforeFuel = this.state.inventory.diesel
         closeDay(this.state, forecastGrid(this.state, this.geology, this.exposedWater, laborFactors(this.state.survivors)))
+        const report = (kind: Parameters<typeof log>[1], message: string) => log(this.state, kind, message)
+        const fallen = tickCrisis(this.state, report)
+        if (fallen.length) {
+          this.archiveManualLosses()
+          this.crew.reset()
+        }
         this.refreshGrid()
-        advanceEventDay(this.state, { blackout: this.forecast.blackout, radioOnline: this.radioOnline },
-          (kind, message) => log(this.state, kind, message))
+        advanceEventDay(this.state, { blackout: this.forecast.blackout, radioOnline: this.radioOnline,
+          dieselUsed: beforeFuel - this.state.inventory.diesel }, report, fallen)
         this.refreshGrid()
         this.crewRevision++
         save = true
@@ -148,7 +157,7 @@ export class GameStore {
       this.archiveManualLosses()
       presentMemorial(this.state, result.fallen)
       log(this.state, 'alert', `阵亡名录 · ${result.fallen.join('、')}。`)
-    }
+    } else presentReady(this.state, (kind, message) => log(this.state, kind, message), true)
     this.autosave()
     this.publish()
     this.notify(message)
@@ -163,6 +172,7 @@ export class GameStore {
     const ids = new Set(fresh.map(entry => entry.id))
     manual.fallen.push(...structuredClone(fresh))
     manual.survivors = manual.survivors.filter(person => !ids.has(person.id))
+    manual.operations.gate.guards = manual.operations.gate.guards.filter(id => !ids.has(id))
     if (manual.expedition?.party.some(member => ids.has(member.survivorId))) manual.expedition = null
     for (const person of manual.survivors) {
       person.griefUntil = Math.max(person.griefUntil ?? 0, manual.day + 3)
@@ -214,7 +224,7 @@ export class GameStore {
 
   get grid() { return this.forecast }
 
-  private get radioOnline() {
+  get radioOnline() {
     return [...this.forecast.active].some(room => room.blueprint === 'radio')
   }
 
@@ -224,7 +234,47 @@ export class GameStore {
 
   answerIncident(key: string, choice: string) {
     if (!resolveEvent(this.state, key, choice, (kind, message) => log(this.state, kind, message))) return
+    presentReady(this.state, (kind, message) => log(this.state, kind, message), true)
     this.refreshGrid()
+    this.crewRevision++
+    this.autosave()
+    this.publish()
+  }
+
+  listen() {
+    if (this.state.expedition || this.state.operations.gate.raid) return '请先结束当前行动。'
+    if (!this.radioOnline) return '需要已通电的短波无线电台。'
+    if (this.state.operations.listened?.day === this.state.day) return null
+    const report = listenReport(this.state)
+    log(this.state, 'system', `短波监听 · ${report}`)
+    this.autosave()
+    this.publish()
+    return null
+  }
+
+  toggleGateGuard(id: string) {
+    const issue = assignGuard(this.state, id)
+    if (issue) return this.notify(issue)
+    this.autosave()
+    this.publish()
+  }
+
+  buildGate(work: GateWork | 'plate') {
+    if (this.state.operations.gate.raid || this.state.expedition) return this.notify('请先结束当前行动。')
+    if (work === 'plate') {
+      if (!gateDoor(this.state)) return this.notify('先在顶层入口安装防爆门。')
+      this.upgrade(gateCell)
+      return
+    }
+    const issue = workOnGate(this.state, work)
+    if (issue) return this.notify(issue)
+    const message = { port: '门防射击孔已安装。', wire: '入口增设一段铁丝网。', repair: '门体完成应急修复。' }[work]
+    this.finishConstruction(message)
+  }
+
+  defendGate(action: DefenseAction) {
+    const issue = defendTurn(this.state, action, (kind, message) => log(this.state, kind, message))
+    if (issue) return this.notify(issue)
     this.crewRevision++
     this.autosave()
     this.publish()
@@ -251,6 +301,7 @@ export class GameStore {
   facilityAt(cell: Cell) { return roomAt(this.state.rooms, cell) }
 
   build(cell: Cell, blueprint: RoomId): boolean {
+    if (this.state.operations.gate.raid) return false
     const { room, issue } = this.preview(cell, blueprint)
     if (issue) {
       this.notify(issue)
@@ -258,11 +309,13 @@ export class GameStore {
     }
     spend(this.state.inventory, rooms[blueprint].buildCost)
     this.state.rooms = [...this.state.rooms, room]
+    if (gateDoor(this.state) === room) this.state.operations.gate.durability = gateMaximum(this.state)
     this.finishConstruction(`已建成 ${rooms[blueprint].name}。`)
     return true
   }
 
   upgrade(cell: Cell) {
+    if (this.state.operations.gate.raid) return
     const room = this.facilityAt(cell)
     if (!room || room.level === 2) return
     const upgrade = rooms[room.blueprint].upgrade
@@ -276,16 +329,25 @@ export class GameStore {
       return
     }
     spend(this.state.inventory, upgrade.cost)
+    const strengthenedGate = gateDoor(this.state) === room
+    const oldMaximum = gateMaximum(this.state)
     this.state.rooms = this.state.rooms.map(entry => entry === room ? { ...entry, level: 2 } : entry)
+    if (strengthenedGate) this.state.operations.gate.durability += gateMaximum(this.state) - oldMaximum
     this.finishConstruction(`已升级至 ${upgrade.name}。`)
   }
 
   demolish(cell: Cell) {
+    if (this.state.operations.gate.raid) return
     const room = this.facilityAt(cell)
     if (!room) return
     const cost = rooms[room.blueprint].buildCost
     this.state.inventory.materials += Math.floor((cost.materials ?? 0) / 2)
     this.state.inventory.scrap += Math.floor((cost.scrap ?? 0) / 2)
+    if (gateDoor(this.state) === room) {
+      this.state.operations.gate.durability = 0
+      this.state.operations.gate.port = false
+      this.state.operations.gate.wire = 0
+    }
     this.state.rooms = this.state.rooms.filter(entry => entry !== room)
     for (const person of this.state.survivors) {
       if (person.assignment?.x === room.x && person.assignment.depth === room.depth) person.assignment = null
@@ -312,7 +374,7 @@ export class GameStore {
   }
 
   setSpeed(speed: Speed) {
-    if (this.state.expedition) return
+    if (this.state.expedition || this.state.operations.gate.raid) return
     if (this.state.events.current && this.state.events.current.resumeSpeed !== null) return
     this.state.speed = speed
     this.autosave()

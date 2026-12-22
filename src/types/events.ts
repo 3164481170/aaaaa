@@ -1,3 +1,4 @@
+import type { MissionItem } from './operations'
 import type { ResourceAmounts, ResourceId } from './resources'
 import type { WeatherId, ZoneId } from './surface'
 import type { Injury, RoomId } from './shelter'
@@ -16,7 +17,7 @@ export interface WorldVariables {
 
 export type StoryId = 'door' | 'pipes' | 'lungs' | 'radio'
 export type EventId =
-  | 'fieldMemorial'
+  | 'fieldMemorial' | 'coldstoreLead' | 'coldstoreRetry' | 'coldstoreReturn' | 'tapeLead' | 'tapeRetry' | 'tapeReturn' | 'tapeBroadcast' | 'caravanBarter' | 'warlordLevy' | 'gateAlarm'
   | 'doorKnock' | 'doorTracks' | 'doorCensus' | 'doorDeparture'
   | 'pipeEcho' | 'pipeSurvey' | 'pipeSeal' | 'pipeArchive'
   | 'lungWard' | 'lungLedger' | 'lungSource' | 'lungRecovery'
@@ -34,11 +35,13 @@ export type EventCondition =
   | ({ kind: 'resource'; resource: ResourceId } & Range)
   | ({ kind: 'world'; variable: keyof WorldVariables } & Range)
   | { kind: 'flag'; flag: string; present?: boolean }
+  | { kind: 'missionItem'; item: MissionItem }
   | { kind: 'any'; of: readonly EventCondition[] }
 
 type Target = 'person' | 'other' | 'crew'
 export type EventEffect =
   | { kind: 'world'; variable: keyof WorldVariables; delta: number }
+  | { kind: 'operation'; action: 'beginCrisis' | 'endCrisis' | 'archiveTape' | 'startRaid' }
   | { kind: 'resources'; delta: ResourceAmounts }
   | { kind: 'flag'; flag: string; durationDays?: number }
   | { kind: 'unlockZone'; zone: ZoneId }
@@ -87,6 +90,7 @@ interface EventText {
   title: string
   description: string
   conditions?: readonly EventCondition[]
+  onPresent?: readonly EventEffect[]
   choices: readonly EventChoice[]
   variants?: readonly EventVariant[]
 }
@@ -96,6 +100,7 @@ export type EventDefinition = EventText & (
     cooldownDays: number; baseWeight: number; repeatWeightMultiplier: number }
   | { kind: 'story'; story: StoryId; stage: 1 | 2 | 3 | 4 }
   | { kind: 'memorial' }
+  | { kind: 'operation'; source: string }
 )
 
 export interface EventBindings extends Cast {

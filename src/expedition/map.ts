@@ -1,4 +1,6 @@
 import { fieldHeight, fieldWidth, siteStyles } from '../data/expedition'
+import { missions } from '../data/operations'
+import type { MissionItem } from '../types/operations'
 import { surfaceZones } from '../data/surface'
 import type { ContainerKind, Expedition, FieldContainer, Point, Supply, Tile } from '../types/expedition'
 import type { ZoneId } from '../types/surface'
@@ -78,7 +80,9 @@ export function generateField(zone: ZoneId, seed: number): Pick<Expedition, 'til
       ? [{ item: drop.resource, amount: drop.quantity[0] + Math.floor(roll() * (drop.quantity[1] - drop.quantity[0] + 1)) }] : [])
   store(west + 4, 10, style.storage === 'medical' ? 'medical' : 'shelf', false,
     [...rare.slice(0, 1), style.common[0]!])
+  const objectives = (Object.keys(missions) as MissionItem[]).filter(item => missions[item].zone === zone)
   store(west + 5, 5, 'safe', true, [
+    ...objectives.map(item => ({ item, amount: 1 })),
     ...rare.slice(1), { item: zone === 'relay' || roll() > .5 ? 'blueprints' : 'precisionParts', amount: 1 },
   ])
   store(east + 5, eastY + 2, style.storage, style.storage === 'safe', [style.common[1]!, { item: 'shotgunAmmo', amount: 1 }])

@@ -1,3 +1,5 @@
+import { newOperations } from '../sim/operations'
+import { missions, raiderNames } from '../data/operations'
 import { initialArmory } from '../data/expedition'
 import { migrateRound6Field, validArmory, validExpedition } from '../expedition/validate'
 import { initialDuty, injuries, mentalStates, professions, shiftNames, traitNames } from '../data/survivors'
@@ -18,7 +20,7 @@ import type { Facility, RoomId } from '../types/shelter'
 import type { GameState } from '../types/game'
 
 export const storageKey = 'frostline.shelter'
-export const saveVersion = 7
+export const saveVersion = 8
 
 interface SaveData {
   saveVersion: typeof saveVersion
@@ -69,6 +71,8 @@ function isEffect(value: unknown): boolean {
   switch (value.kind) {
     case 'world':
       return typeof value.variable === 'string' && Object.hasOwn(initialWorld, value.variable) && finite(value.delta)
+    case 'operation':
+      return ['beginCrisis', 'endCrisis', 'archiveTape', 'startRaid'].some(action => value.action === action)
     case 'resources':
       return isRecord(value.delta) && Object.entries(value.delta).every(([key, delta]) =>
         resourceIds.some(id => id === key) && finite(delta))
@@ -119,7 +123,7 @@ function isEventState(value: unknown, day: number, speed: unknown): boolean {
       (flag.expiresDay === undefined || natural(flag.expiresDay) && flag.expiresDay >= flag.activatedDay)) &&
     value.pendingFlags.every(flag => isRecord(flag) && nonempty(flag.flag) && natural(flag.triggerDay) &&
       isEventId(flag.source) && isCast(flag) &&
-      (flag.next === undefined || isEventId(flag.next) && events[flag.next].kind === 'story') &&
+      (flag.next === undefined || isEventId(flag.next) && ['story', 'operation'].includes(events[flag.next].kind)) &&
       Array.isArray(flag.effects) && flag.effects.every(isEffect)) &&
     value.ready.every(item => isRecord(item) && isEventId(item.id) && natural(item.dueDay) && item.dueDay <= day) &&
     Object.entries(value.history).every(([id, entry]) => isEventId(id) &&
@@ -179,6 +183,25 @@ function readFacilities(value: unknown, map: Excavation): Facility[] | undefined
   return placed
 }
 
+function isOperations(value: unknown, day: number, placed: Facility[], roster: ReadonlySet<string>): boolean {
+  if (!isRecord(value) || !isRecord(value.missionItems) || !isRecord(value.gate)) return false
+  const { missionItems, gate, crisis, listened } = value
+  const door = placed.find(room => room.x === 0 && room.depth === 0 && room.blueprint === 'blastDoor')
+  const max = door?.level === 2 ? 112 : door ? 72 : 0
+  if (!Object.keys(missions).every(item => natural(missionItems[item])) ||
+      crisis !== null && (!isRecord(crisis) || !natural(crisis.started) || crisis.started > day) ||
+      listened !== null && (!isRecord(listened) || !natural(listened.day) || listened.day > day || !nonempty(listened.report))) return false
+  return natural(gate.durability) && gate.durability <= max && typeof gate.port === 'boolean' &&
+    natural(gate.wire) && gate.wire <= 3 && (!!door || !gate.port && !gate.wire) &&
+    finite(gate.lastRaidDay) && Number.isInteger(gate.lastRaidDay) && gate.lastRaidDay >= -7 && gate.lastRaidDay <= day &&
+    Array.isArray(gate.guards) && gate.guards.length <= 2 && new Set(gate.guards).size === gate.guards.length &&
+    gate.guards.every(id => nonempty(id) && roster.has(id)) &&
+    (gate.raid === null || isRecord(gate.raid) && nonempty(gate.raid.faction) && Object.hasOwn(raiderNames, gate.raid.faction) &&
+      natural(gate.raid.round) && gate.raid.round >= 1 && gate.raid.round <= 5 &&
+      natural(gate.raid.pressure) && gate.raid.pressure > 0 && gate.raid.pressure <= 100 &&
+      Array.isArray(gate.raid.notes) && gate.raid.notes.length <= 5 && gate.raid.notes.every(nonempty))
+}
+
 function isGameState(value: unknown): value is GameState {
   if (!isRecord(value)) return false
   const { inventory, excavation, utilities, day } = value
@@ -203,6 +226,7 @@ function isGameState(value: unknown): value is GameState {
       nonempty(person.name) && natural(person.day) && person.day >= 1 &&
       nonempty(person.zone) && Object.hasOwn(surfaceZones, person.zone) && typeof person.recovered === 'string' &&
       !roster.some(alive => alive.id === person.id)) &&
+    isOperations(value.operations, day, placed, new Set(roster.map(person => person.id))) &&
     validExpedition(value.expedition, new Set(roster.map(person => person.id))) &&
     isEventState(value.events, day, value.speed) &&
     Array.isArray(value.logs) && value.logs.length <= maxLogEntries &&
@@ -216,12 +240,22 @@ export function readSave(): ReadResult {
     if (raw === null) return { ok: true }
     const data: unknown = JSON.parse(raw)
     if (!isRecord(data)) return { ok: false, message: '存档格式损坏。' }
-    if (![1, 2, 3, 4, 5, 6, saveVersion].some(version => data.saveVersion === version)) {
+    if (![1, 2, 3, 4, 5, 6, 7, saveVersion].some(version => data.saveVersion === version)) {
       return { ok: false, message: '存档版本不兼容。' }
     }
     const migrate = (slot: unknown) => {
       if (data.saveVersion === saveVersion || !isRecord(slot) || !Array.isArray(slot.rooms)) return slot
-      const production = { productionUnlocked: isRecord(slot.inventory) && nonnegative(slot.inventory.blueprints) &&
+      const operations = newOperations()
+      const door = slot.rooms.find(room => isRecord(room) && room.blueprint === 'blastDoor' && room.x === 0 && room.depth === 0)
+      operations.gate.durability = isRecord(door) && door.level === 2 ? 112
+        : !door && typeof data.saveVersion === 'number' && data.saveVersion >= 3 ? 0 : 72
+      if (data.saveVersion === 7) {
+        const expedition = isRecord(slot.expedition) ? { ...slot.expedition,
+          playerShots: Array.isArray(slot.expedition.impacts)
+            ? slot.expedition.impacts.filter(hit => isRecord(hit) && hit.kind === 'shot' && hit.hostile === false).length : 0 } : slot.expedition
+        return { ...slot, operations, expedition }
+      }
+      const production = { operations, productionUnlocked: isRecord(slot.inventory) && nonnegative(slot.inventory.blueprints) &&
         slot.inventory.blueprints > 0 || slot.rooms.some(room => isRecord(room) && room.blueprint === 'greenhouse' && room.level === 2),
         fallen: [] }
       if (data.saveVersion === 6) {

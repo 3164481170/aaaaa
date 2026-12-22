@@ -1,3 +1,4 @@
+import type { Operations } from './operations'
 import type { Armory, Expedition } from './expedition'
 import type { EventState } from './events'
 import type { Excavation } from './geology'
@@ -31,5 +32,6 @@ export interface GameState {
   utilities: UtilityState
   survivors: Survivor[]
   events: EventState
+  operations: Operations
   logs: LogEntry[]
 }

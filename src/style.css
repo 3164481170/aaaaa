@@ -285,3 +285,32 @@ dialog form { justify-content: flex-end; }
   .incident-body { padding: 16px 15px 12px; }
   .incident-actions { padding: 0 15px 15px; }
 }
+
+.entrance-battle {
+  padding: 17px 18px 16px;
+  border-block: 1px solid #805341;
+  background: repeating-linear-gradient(135deg, transparent 0 23px, #281c1926 23px 24px), #2c2420;
+}
+.entrance-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.entrance-caption { color: #db9c80; font-size: 11px; letter-spacing: .12em; }
+.entrance-head h2 { margin: 5px 0 0; font-size: clamp(20px, 3vw, 29px); color: #f2d4ac; letter-spacing: .09em; }
+.entrance-round { padding: 7px 10px; color: #efba9c; border: 1px solid #8c5341; background: #3a2921; white-space: nowrap; }
+.entrance-readouts { display: flex; gap: 5px 18px; flex-wrap: wrap; margin-top: 12px; color: #dcbb98; font-size: 12px; }
+.entrance-turn { margin-top: 12px; border-top: 1px solid #68473c; padding-top: 11px; }
+.entrance-actions { display: grid; gap: 7px; grid-template-columns: repeat(3, 1fr); }
+.entrance-actions button { display: grid; gap: 4px; text-align: left; padding: 9px 11px; min-height: 48px; }
+.entrance-actions span { color: var(--muted); font-size: 11px; }
+#gate-battle-log { margin: 10px 0 0; padding-left: 16px; color: #d5ab91; line-height: 1.55; font-size: 11px; }
+.entrance-prep-buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin: 7px 0; }
+.entrance-prep button { padding: 5px 6px; font-size: 11px; }
+.entrance-guard-head { margin-top: 9px; color: var(--amber); }
+#gate-guard-list { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0; }
+.entrance-prep button[aria-pressed=true] { color: var(--amber); border-color: var(--amber); }
+.entrance-prep button:disabled, .entrance-actions button:disabled, #radio-listen:disabled { opacity: .5; cursor: default; }
+.operations-copy { padding-top: 8px; color: #e3bb91; }
+.radio-controls { border-top: 1px solid var(--border); padding-top: 8px; }
+#radio-transcript { margin-top: 6px; }
+@media (max-width: 540px) {
+  .entrance-battle { padding-inline: 11px; }
+  .entrance-actions button { padding: 7px 6px; font-size: 11px; }
+}
