@@ -1,3 +1,8 @@
+import { deploy, fieldAction, returnExpedition } from '../expedition/mission'
+import type { FieldAction } from '../expedition/mission'
+import type { Loadout } from '../types/expedition'
+import type { ZoneId } from '../types/surface'
+import { surfaceZones } from '../data/surface'
 import { advanceEventDay, qualitativeReport, resolveEvent, visibleEvent } from '../sim/eventEngine'
 import { professions, workStations } from '../data/survivors'
 import { CrewSimulation, crewPulse, laborFactors, workRoom } from '../sim/survivors'
@@ -53,7 +58,7 @@ export class GameStore {
   }
 
   advance(elapsedMs: number) {
-    if (!this.state.speed || !Number.isFinite(elapsedMs) || elapsedMs <= 0) return
+    if (this.state.expedition || !this.state.speed || !Number.isFinite(elapsedMs) || elapsedMs <= 0) return
     let remaining = elapsedMs * this.state.speed
     let save = false
     while (remaining > 0) {
@@ -105,7 +110,43 @@ export class GameStore {
     return settled
   }
 
-  get crewViews() { return this.crew.views(this.state) }
+  get crewViews() {
+    return this.crew.views(this.state).filter(view =>
+      !this.state.expedition?.party.some(member => member.survivorId === view.survivor.id))
+  }
+
+  startExpedition(zone: ZoneId, orders: readonly Loadout[]) {
+    const error = deploy(this.state, zone, orders)
+    if (error) return error
+    this.crewRevision++
+    log(this.state, 'system', `外勤小队已出击 · ${surfaceZones[zone].name}。`)
+    this.autosave()
+    this.publish()
+    return null
+  }
+
+  actOnSurface(action: FieldAction) {
+    if (!this.state.expedition) return '没有进行中的外勤行动。'
+    const error = fieldAction(this.state.expedition, action)
+    if (error) return error
+    this.autosave()
+    this.publish()
+    return null
+  }
+
+  finishExpedition(emergency: boolean) {
+    const recovered = returnExpedition(this.state, emergency)
+    if (recovered === null) return '请让全队进入同一处撤离区。'
+    const message = `${emergency ? '应急召回' : '小队已安全返回'} · ${recovered}。`
+    this.crew.reset()
+    this.crewRevision++
+    this.refreshGrid()
+    log(this.state, 'system', message)
+    this.autosave()
+    this.publish()
+    this.notify(message)
+    return null
+  }
 
   assignSurvivor(id: string, cell: Cell | null, shift: Shift) {
     const person = this.state.survivors.find(candidate => candidate.id === id)
@@ -245,6 +286,7 @@ export class GameStore {
   }
 
   setSpeed(speed: Speed) {
+    if (this.state.expedition) return
     if (this.state.events.current && this.state.events.current.resumeSpeed !== null) return
     this.state.speed = speed
     this.autosave()

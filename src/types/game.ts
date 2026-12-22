@@ -1,3 +1,4 @@
+import type { Armory, Expedition } from './expedition'
 import type { EventState } from './events'
 import type { Excavation } from './geology'
 import type { Inventory } from './resources'
@@ -20,6 +21,9 @@ export interface GameState {
   speed: Speed
   weather: WeatherId
   inventory: Inventory
+  armory: Armory
+  expedition: Expedition | null
+  sortieCount: number
   excavation: Excavation
   rooms: Facility[]
   utilities: UtilityState

@@ -12,13 +12,19 @@ export const surfaceZones = {
     specialties: [{ resource: 'precisionParts', quantity: [1, 3], probability: 0.65 },
       { resource: 'blueprints', quantity: [1, 1], probability: 0.25 }],
     access: { kind: 'temporary', flag: 'railWindow', durationDays: 7 } },
-  clinic: { name: '区医院药库', danger: 3, radiation: 1.4, weatherExposure: { acidRain: 1.2 },
+  clinic: { name: '废弃社区医院', danger: 3, radiation: 1.4, weatherExposure: { acidRain: 1.2 },
     specialties: [{ resource: 'antibiotics', quantity: [1, 4], probability: 0.6 }],
     access: { kind: 'permanent' } },
-  supplyDepot: { name: '民防物资站', danger: 3, radiation: 1.2, weatherExposure: { deepFreeze: 1.4 },
+  supplyDepot: { name: '加油站与五金店', danger: 3, radiation: 1.2, weatherExposure: { deepFreeze: 1.4 },
     specialties: [{ resource: 'leadSheets', quantity: [1, 3], probability: 0.5 },
       { resource: 'filters', quantity: [1, 2], probability: 0.7 }],
     access: { kind: 'permanent' } },
+  relay: { name: '旧通信基站', danger: 4, radiation: 1.9, weatherExposure: { fallout: 1.35 },
+    specialties: [{ resource: 'precisionParts', quantity: [1, 3], probability: .8 },
+      { resource: 'blueprints', quantity: [1, 1], probability: .45 }], access: { kind: 'permanent' } },
+  checkpoint: { name: '冷战哨站', danger: 4, radiation: 2, weatherExposure: { deepFreeze: 1.25 },
+    specialties: [{ resource: 'leadSheets', quantity: [1, 2], probability: .7 },
+      { resource: 'filters', quantity: [1, 2], probability: .5 }], access: { kind: 'permanent' } },
   seedStation: { name: '农业试验站', danger: 4, radiation: 1.8, weatherExposure: { fallout: 1.3 },
     specialties: [{ resource: 'seeds', quantity: [1, 2], probability: 0.45 }],
     access: { kind: 'permanent' } },
@@ -32,3 +38,8 @@ export const surfaceZones = {
     specialties: [{ resource: 'antibiotics', quantity: [1, 3], probability: .65 }],
     access: { kind: 'temporary', flag: 'aidWindow', durationDays: 6 } },
 } satisfies Record<ZoneId, SurfaceZone>
+
+export function surfaceRadiation(zone: ZoneId, weather: WeatherId): number {
+  const site: SurfaceZone = surfaceZones[zone]
+  return site.radiation * (site.weatherExposure[weather] ?? 1)
+}

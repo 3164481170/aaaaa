@@ -1,3 +1,5 @@
+import { ExpeditionPanel, fieldPanel } from './expedition/panel'
+import './expedition/field.css'
 import { EventPanel, incidentDialog, incomingReport } from './ui/eventPanel'
 import { CrewPanel, crewPanel } from './ui/crewPanel'
 import { dayDurationMs } from './data/balance'
@@ -25,6 +27,7 @@ app.innerHTML = `
       <h1>霜线 <span>地下避难所</span></h1><p>民防工程 · 07 号站</p>
     </div></div>
     <div class="storage">
+      <button id="open-expedition" class="field-entry" type="button">地表出击</button>
       <button id="save" type="button">手动存档</button>
       <button id="load" type="button">读取存档</button>
       <button id="reset" type="button" class="reset">重置新档</button>
@@ -104,6 +107,7 @@ app.innerHTML = `
     <footer class="footer"><span><i class="signal" aria-hidden="true"></i> 07 号站 · 本地运行</span>
       <span id="notice" role="status"></span></footer>
   </main>
+  ${fieldPanel}
   ${incidentDialog}
   <dialog id="reset-dialog" aria-labelledby="reset-title">
     <h2 id="reset-title">重置新档</h2>
@@ -122,6 +126,12 @@ const view = new SectionView(byId<HTMLCanvasElement>('section'), byId('survey'),
   (start, end, kind) => store.excavate(start, end, kind), message => { notice.textContent = message })
 const crew = new CrewPanel(app, store)
 const incidents = new EventPanel(store)
+let incoming: GameState['events']['current'] = null
+const bunker = [app.querySelector<HTMLElement>('.masthead')!, app.querySelector<HTMLElement>('main')!]
+const surface = new ExpeditionPanel(store, visible => {
+  for (const element of bunker) element.hidden = !visible
+  incidents.update(visible ? incoming : null)
+})
 const construction = new ConstructionPanel(app, store, view)
 const modeButtons = [...app.querySelectorAll<HTMLButtonElement>('button[data-mode]')]
 for (const button of modeButtons) {
@@ -137,7 +147,7 @@ byId('surface').addEventListener('click', () => view.home())
 byId('zoom-in').addEventListener('click', () => view.changeZoom(1))
 byId('zoom-out').addEventListener('click', () => view.changeZoom(-1))
 document.addEventListener('keydown', event => {
-  if (event.key === 'Home' && !event.defaultPrevented && !resetDialog.open) {
+  if (!surface.openOnSurface && event.key === 'Home' && !event.defaultPrevented && !resetDialog.open) {
     event.preventDefault()
     view.home()
   }
@@ -185,7 +195,9 @@ function renderSnapshot(state: Readonly<GameState>) {
 }
 
 store.subscribe(state => {
-  incidents.update(state.events.current)
+  incoming = state.events.current
+  surface.sync(state)
+  incidents.update(surface.openOnSurface ? null : incoming)
   view.setMap(state.excavation)
   if (lastCrew !== store.crewRevision) {
     lastCrew = store.crewRevision
@@ -241,9 +253,10 @@ window.addEventListener('pagehide', () => store.autosave())
 window.setInterval(() => store.autosave(), 5000)
 
 function frame(now: number) {
-  if (!document.hidden && !resetDialog.open) store.advance(now - previous)
+  if (!surface.openOnSurface && !document.hidden && !resetDialog.open) store.advance(now - previous)
   previous = now
-  view.draw(now, currentWeather, running && !resetDialog.open, store.crewViews)
+  if (surface.openOnSurface) surface.draw(now)
+  else view.draw(now, currentWeather, running && !resetDialog.open, store.crewViews)
   requestAnimationFrame(frame)
 }
 requestAnimationFrame(frame)

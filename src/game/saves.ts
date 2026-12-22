@@ -1,3 +1,5 @@
+import { initialArmory } from '../data/expedition'
+import { validArmory, validExpedition } from '../expedition/validate'
 import { initialDuty, injuries, mentalStates, professions, shiftNames, traitNames } from '../data/survivors'
 import { crewPulse, workRoom } from '../sim/survivors'
 import type { Cell } from '../types/geology'
@@ -16,7 +18,7 @@ import type { Facility, RoomId } from '../types/shelter'
 import type { GameState } from '../types/game'
 
 export const storageKey = 'frostline.shelter'
-export const saveVersion = 5
+export const saveVersion = 6
 
 interface SaveData {
   saveVersion: typeof saveVersion
@@ -195,6 +197,8 @@ function isGameState(value: unknown): value is GameState {
     isRecord(inventory) && resourceIds.every(id => finite(inventory[id]) && inventory[id] >= 0) &&
     Array.isArray(roster) && roster.every(person => isSurvivor(person, excavation, placed, day)) &&
     new Set(roster.map(person => person.id)).size === roster.length &&
+    natural(value.sortieCount) && validArmory(value.armory) &&
+    validExpedition(value.expedition, new Set(roster.map(person => person.id))) &&
     isEventState(value.events, day, value.speed) &&
     Array.isArray(value.logs) && value.logs.length <= maxLogEntries &&
     value.logs.every(entry => isRecord(entry) && natural(entry.day) && typeof entry.message === 'string' &&
@@ -207,11 +211,13 @@ export function readSave(): ReadResult {
     if (raw === null) return { ok: true }
     const data: unknown = JSON.parse(raw)
     if (!isRecord(data)) return { ok: false, message: '存档格式损坏。' }
-    if (![1, 2, 3, 4, saveVersion].some(version => data.saveVersion === version)) {
+    if (![1, 2, 3, 4, 5, saveVersion].some(version => data.saveVersion === version)) {
       return { ok: false, message: '存档版本不兼容。' }
     }
     const migrate = (slot: unknown) => {
       if (data.saveVersion === saveVersion || !isRecord(slot) || !Array.isArray(slot.rooms)) return slot
+      const field = { armory: { ...initialArmory }, expedition: null, sortieCount: 0 }
+      if (data.saveVersion === 5) return { ...slot, ...field }
       const map = slot.excavation
       const seed = isRecord(map) && natural(map.seed) ? map.seed : 0x46524f53
       const baseEvents = newEventState(seed ^ 0x46524f53)
@@ -219,7 +225,7 @@ export function readSave(): ReadResult {
       const migratedEvents = isRecord(legacy) && isRecord(legacy.world)
         ? { ...baseEvents, ...legacy, world: { ...baseEvents.world, ...legacy.world },
           lastDay: natural(slot.day) ? slot.day : 0 } : legacy
-      if (data.saveVersion === 4) return { ...slot, events: migratedEvents }
+      if (data.saveVersion === 4) return { ...slot, ...field, events: migratedEvents }
       const names = slot.rooms
       const placed = data.saveVersion === 3 ? names : starterRooms.filter(room =>
         room.blueprint === 'passage' || room.blueprint === 'blastDoor' || names.includes(room.blueprint))
@@ -235,7 +241,7 @@ export function readSave(): ReadResult {
       }) : slot.survivors
       const inventory = isRecord(slot.inventory) ? { dressings: initialInventory.dressings,
         splints: initialInventory.splints, supportKits: initialInventory.supportKits, ...slot.inventory } : slot.inventory
-      return { ...slot, events: migratedEvents, rooms: placed, utilities: data.saveVersion === 3 ? slot.utilities : { ...initialUtilities },
+      return { ...slot, ...field, events: migratedEvents, rooms: placed, utilities: data.saveVersion === 3 ? slot.utilities : { ...initialUtilities },
         crewPulseMs: 0, survivors, inventory,
         excavation: data.saveVersion === 1 ? newExcavation(0x46524f53) : slot.excavation }
     }
