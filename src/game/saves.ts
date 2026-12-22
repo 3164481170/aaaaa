@@ -1,3 +1,4 @@
+import { backfillChronicle, maxChronicleEntries } from '../sim/chronicle'
 import { foremanAge, policyIds } from '../data/industry'
 import { newIndustry } from '../sim/industry'
 import { newOperations } from '../sim/operations'
@@ -20,17 +21,18 @@ import { footprint, roomGeometry } from '../sim/construction'
 import { batteryCapacity } from '../sim/utilities'
 import type { Facility, RoomId } from '../types/shelter'
 import type { GameState } from '../types/game'
+import type { ZoneId } from '../types/surface'
 
 export const storageKey = 'frostline.shelter'
-export const saveVersion = 9
+export const saveVersion = 10
 
-interface SaveData {
+export interface SaveData {
   saveVersion: typeof saveVersion
   automatic: GameState
   manual?: GameState
 }
 
-type ReadResult = { ok: true; data?: SaveData } | { ok: false; message: string }
+export type ReadResult = { ok: true; data?: SaveData } | { ok: false; message: string }
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value)
@@ -240,6 +242,16 @@ function isIndustry(value: unknown, map: Excavation, roster: readonly { id: stri
   })
 }
 
+const chronicleKinds = new Set(['milestone', 'fallen', 'story', 'defense', 'ruin', 'era'])
+
+function isChronicle(value: unknown, day: number): boolean {
+  return Array.isArray(value) && value.length <= maxChronicleEntries &&
+    value.every(entry => isRecord(entry) && natural(entry.day) && entry.day >= 1 && entry.day <= day &&
+      typeof entry.kind === 'string' && chronicleKinds.has(entry.kind) &&
+      nonempty(entry.title) && typeof entry.detail === 'string' &&
+      (entry.names === undefined || (Array.isArray(entry.names) && entry.names.every(nonempty))))
+}
+
 function isGameState(value: unknown): value is GameState {
   if (!isRecord(value)) return false
   const { inventory, excavation, utilities, day } = value
@@ -268,22 +280,31 @@ function isGameState(value: unknown): value is GameState {
     validExpedition(value.expedition, new Set(roster.map(person => person.id))) &&
     isEventState(value.events, day, value.speed) &&
     isIndustry(value.industry, excavation, roster, day) &&
+    isChronicle(value.chronicle, day) &&
     Array.isArray(value.logs) && value.logs.length <= maxLogEntries &&
     value.logs.every(entry => isRecord(entry) && natural(entry.day) && typeof entry.message === 'string' &&
       typeof entry.kind === 'string' && ['system', 'daily', 'weather', 'alert'].includes(entry.kind))
 }
 
-export function readSave(): ReadResult {
+function attachChronicle(slot: Record<string, unknown>) {
+  const day = natural(slot.day) ? slot.day : 1
+  const era = isRecord(slot.industry) && natural(slot.industry.era) ? slot.industry.era : 0
+  const fallen = Array.isArray(slot.fallen) ? slot.fallen.flatMap(item =>
+    isRecord(item) && nonempty(item.name) && natural(item.day) && nonempty(item.zone) && Object.hasOwn(surfaceZones, item.zone) && typeof item.recovered === 'string'
+      ? [{ name: item.name, zone: item.zone as ZoneId, day: item.day, recovered: item.recovered }] : []) : []
+  return { ...slot, chronicle: backfillChronicle(day, era, fallen) }
+}
+
+export function parseSaveJson(raw: string): ReadResult {
   try {
-    const raw = window.localStorage.getItem(storageKey)
-    if (raw === null) return { ok: true }
     const data: unknown = JSON.parse(raw)
     if (!isRecord(data)) return { ok: false, message: '存档格式损坏。' }
-    if (![1, 2, 3, 4, 5, 6, 7, 8, saveVersion].some(version => data.saveVersion === version)) {
+    if (![1, 2, 3, 4, 5, 6, 7, 8, 9, saveVersion].some(version => data.saveVersion === version)) {
       return { ok: false, message: '存档版本不兼容。' }
     }
-    const migrate = (slot: unknown) => {
+    const migrate = (slot: unknown): unknown => {
       if (data.saveVersion === saveVersion || !isRecord(slot) || !Array.isArray(slot.rooms)) return slot
+      if (data.saveVersion === 9) return attachChronicle(slot)
       const industry = newIndustry()
       const oldMap = slot.excavation
       if (isExcavation(oldMap)) {
@@ -294,7 +315,7 @@ export function readSave(): ReadResult {
           if (site && x >= site.left && x <= site.right) industry.ruins[depth] = 'found'
         }
       }
-      if (data.saveVersion === 8) return { ...slot, industry }
+      if (data.saveVersion === 8) return attachChronicle({ ...slot, industry })
       const operations = newOperations()
       const door = slot.rooms.find(room => isRecord(room) && room.blueprint === 'blastDoor' && room.x === 0 && room.depth === 0)
       operations.gate.durability = isRecord(door) && door.level === 2 ? 112
@@ -303,7 +324,7 @@ export function readSave(): ReadResult {
         const expedition = isRecord(slot.expedition) ? { ...slot.expedition,
           playerShots: Array.isArray(slot.expedition.impacts)
             ? slot.expedition.impacts.filter(hit => isRecord(hit) && hit.kind === 'shot' && hit.hostile === false).length : 0 } : slot.expedition
-        return { ...slot, operations, industry, expedition }
+        return attachChronicle({ ...slot, operations, industry, expedition })
       }
       const production = { industry, operations, productionUnlocked: isRecord(slot.inventory) && nonnegative(slot.inventory.blueprints) &&
         slot.inventory.blueprints > 0 || slot.rooms.some(room => isRecord(room) && room.blueprint === 'greenhouse' && room.level === 2),
@@ -311,10 +332,10 @@ export function readSave(): ReadResult {
       if (data.saveVersion === 6) {
         const ids = new Set(Array.isArray(slot.survivors) ? slot.survivors.flatMap(person =>
           isRecord(person) && nonempty(person.id) ? [person.id] : []) : [])
-        return { ...slot, ...production, expedition: migrateRound6Field(slot.expedition, ids) }
+        return attachChronicle({ ...slot, ...production, expedition: migrateRound6Field(slot.expedition, ids) })
       }
       const field = { ...production, armory: { ...initialArmory }, expedition: null, sortieCount: 0 }
-      if (data.saveVersion === 5) return { ...slot, ...field }
+      if (data.saveVersion === 5) return attachChronicle({ ...slot, ...field })
       const map = slot.excavation
       const seed = isRecord(map) && natural(map.seed) ? map.seed : 0x46524f53
       const baseEvents = newEventState(seed ^ 0x46524f53)
@@ -322,7 +343,7 @@ export function readSave(): ReadResult {
       const migratedEvents = isRecord(legacy) && isRecord(legacy.world)
         ? { ...baseEvents, ...legacy, world: { ...baseEvents.world, ...legacy.world },
           lastDay: natural(slot.day) ? slot.day : 0 } : legacy
-      if (data.saveVersion === 4) return { ...slot, ...field, events: migratedEvents }
+      if (data.saveVersion === 4) return attachChronicle({ ...slot, ...field, events: migratedEvents })
       const names = slot.rooms
       const placed = data.saveVersion === 3 ? names : starterRooms.filter(room =>
         room.blueprint === 'passage' || room.blueprint === 'blastDoor' || names.includes(room.blueprint))
@@ -338,9 +359,9 @@ export function readSave(): ReadResult {
       }) : slot.survivors
       const inventory = isRecord(slot.inventory) ? { dressings: initialInventory.dressings,
         splints: initialInventory.splints, supportKits: initialInventory.supportKits, ...slot.inventory } : slot.inventory
-      return { ...slot, ...field, events: migratedEvents, rooms: placed, utilities: data.saveVersion === 3 ? slot.utilities : { ...initialUtilities },
+      return attachChronicle({ ...slot, ...field, events: migratedEvents, rooms: placed, utilities: data.saveVersion === 3 ? slot.utilities : { ...initialUtilities },
         crewPulseMs: 0, survivors, inventory,
-        excavation: data.saveVersion === 1 ? newExcavation(0x46524f53) : slot.excavation }
+        excavation: data.saveVersion === 1 ? newExcavation(0x46524f53) : slot.excavation })
     }
     const automatic = migrate(data.automatic)
     const manual = migrate(data.manual)
@@ -351,11 +372,25 @@ export function readSave(): ReadResult {
       saveVersion, automatic, ...(manual === undefined ? {} : { manual }),
     } }
   } catch (error) {
-    return { ok: false, message: error instanceof SyntaxError ? '存档格式损坏。' : '无法访问浏览器本地存储。' }
+    return { ok: false, message: error instanceof SyntaxError ? '存档格式损坏。' : '无法解析存档数据。' }
+  }
+}
+
+export function serializeSaveJson(automatic: GameState, manual?: GameState): string {
+  const data: SaveData = { saveVersion, automatic, ...(manual === undefined ? {} : { manual }) }
+  return JSON.stringify(data)
+}
+
+export function readSave(): ReadResult {
+  try {
+    const raw = window.localStorage.getItem(storageKey)
+    if (raw === null) return { ok: true }
+    return parseSaveJson(raw)
+  } catch {
+    return { ok: false, message: '无法访问浏览器本地存储。' }
   }
 }
 
 export function writeSave(automatic: GameState, manual?: GameState) {
-  const data: SaveData = { saveVersion, automatic, ...(manual === undefined ? {} : { manual }) }
-  window.localStorage.setItem(storageKey, JSON.stringify(data))
+  window.localStorage.setItem(storageKey, serializeSaveJson(automatic, manual))
 }

@@ -1,3 +1,4 @@
+import { initialChronicle } from '../sim/chronicle'
 import { newIndustry } from '../sim/industry'
 import { initialArmory } from '../data/expedition'
 import { dayDurationMs, maxLogEntries, rationResources } from '../data/balance'
@@ -28,6 +29,7 @@ export function newGame(): GameState {
     survivors,
     operations: newOperations(), industry: newIndustry(),
     events: newEventState(excavation.seed ^ 0x46524f53),
+    chronicle: initialChronicle(),
     logs: [{ day: 1, kind: 'system', message: '避难所交接完成，值班记录启用。' }],
   }
 }

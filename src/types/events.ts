@@ -15,17 +15,28 @@ export interface WorldVariables {
   scavengerTrust: number
 }
 
-export type StoryId = 'door' | 'pipes' | 'lungs' | 'radio'
+export type StoryId = 'door' | 'pipes' | 'lungs' | 'radio' | 'archives' | 'geothermal' | 'convoy' | 'grain' | 'hub'
 export type EventId =
   | 'fieldMemorial' | 'coldstoreLead' | 'coldstoreRetry' | 'coldstoreReturn' | 'tapeLead' | 'tapeRetry' | 'tapeReturn' | 'tapeBroadcast' | 'caravanBarter' | 'warlordLevy' | 'gateAlarm'
   | 'doorKnock' | 'doorTracks' | 'doorCensus' | 'doorDeparture'
   | 'pipeEcho' | 'pipeSurvey' | 'pipeSeal' | 'pipeArchive'
   | 'lungWard' | 'lungLedger' | 'lungSource' | 'lungRecovery'
   | 'radioReport' | 'radioTrade' | 'railCoordinates' | 'radioFarewell'
+  | 'archiveCipher' | 'archiveMap' | 'archiveCheck' | 'archiveLegacy'
+  | 'geoTremor' | 'geoCore' | 'geoBorehole' | 'geoHarness'
+  | 'convoyTracks' | 'convoyHalt' | 'convoyExchange' | 'convoyRoute'
+  | 'grainFrost' | 'grainTrace' | 'grainKiln' | 'grainCharter'
+  | 'hubSignal' | 'hubTable' | 'hubRelay' | 'hubCompact'
   | 'turbidWater' | 'crewRelief' | 'silentMess' | 'tinBell' | 'dustSeal'
   | 'bunkCreak' | 'mildewLedger' | 'fuelSediment' | 'fuseLabel' | 'thinSoup'
   | 'iceLatch' | 'lampLedger' | 'fanBelt' | 'pressureNeedle' | 'paperMap'
   | 'nightCough' | 'chalkDepth' | 'batteryAcid' | 'seedEnvelope' | 'wireAntenna'
+  | 'handCrank' | 'canDent' | 'wickTrim' | 'maskStrap' | 'icicleGate'
+  | 'shiftBoard' | 'latheBit' | 'hydroSalt' | 'frostAntenna' | 'hingeGrease'
+  | 'bootSole' | 'shaftBulb' | 'sumpChannel' | 'rationScale' | 'oldPhoto'
+  | 'acidRoof' | 'ashDrift' | 'cipherNote' | 'tirePatch' | 'cableFray'
+  | 'sleeperRot' | 'newcomerBunk' | 'sectorHandover' | 'geoScale' | 'coldVaultAudit'
+  | 'timeSignal' | 'airBalance' | 'paBroadcast' | 'apprenticeDrill' | 'hundredthLedger'
 
 type Range = { min?: number; max?: number }
 export type EventCondition =

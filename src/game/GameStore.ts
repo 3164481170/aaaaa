@@ -1,3 +1,7 @@
+import { soundEngine } from '../audio/soundEngine'
+import { eraNames, ruins } from '../data/industry'
+import { events } from '../data/events'
+import { recordChronicle } from '../sim/chronicle'
 import { advanceCargo, advanceEra, configureSector, noteRuin, queueCargo, receiveSettlers, salvageRuin } from '../sim/industry'
 import type { Sector } from '../types/industry'
 import { deploy, fieldAction, returnExpedition } from '../expedition/mission'
@@ -18,10 +22,10 @@ import type { GridForecast } from '../sim/utilities'
 import { inspectPlacement, productionLock, roomAt, shortages, spend } from '../sim/construction'
 import type { Facility, RoomId } from '../types/shelter'
 import { dayDurationMs } from '../data/balance'
-import { advanceDig, digDuration, Geology, planDig } from '../sim/geology'
+import { advanceDig, digDuration, Geology, planDig, ruinAt } from '../sim/geology'
 import type { Cell, ExcavationKind } from '../types/geology'
 import type { GameState, Speed } from '../types/game'
-import { readSave, writeSave } from './saves'
+import { parseSaveJson, readSave, serializeSaveJson, writeSave } from './saves'
 import { closeDay, log, newGame } from './settlement'
 
 type Listener = (state: Readonly<GameState>) => void
@@ -51,6 +55,8 @@ export class GameStore {
     }
   }
 
+  get snapshot(): Readonly<GameState> { return this.state }
+
   subscribe(listener: Listener): () => void {
     this.listeners.add(listener)
     listener(this.state)
@@ -59,6 +65,18 @@ export class GameStore {
 
   private publish() {
     for (const listener of this.listeners) listener(this.state)
+  }
+
+  private checkEra(report: (kind: Parameters<typeof log>[1], message: string) => void) {
+    const before = this.state.industry.era
+    advanceEra(this.state, this.forecast, report)
+    if (this.state.industry.era > before) {
+      const next = eraNames[this.state.industry.era]
+      if (next) {
+        recordChronicle(this.state, 'era', `步入「${next}」`,
+          `07 号站完成关键发展跨越，在册人员 ${this.state.survivors.length} 人，最深掘进至第 ${this.state.excavation.deepest} 层。`)
+      }
+    }
   }
 
   advance(elapsedMs: number) {
@@ -77,6 +95,7 @@ export class GameStore {
       }
       if (midnight) {
         const beforeFuel = this.state.inventory.diesel
+        const beforeRaid = this.state.operations.gate.raid
         closeDay(this.state, forecastGrid(this.state, this.geology, this.exposedWater, laborFactors(this.state.survivors)))
         const report = (kind: Parameters<typeof log>[1], message: string) => log(this.state, kind, message)
         const fallen = tickCrisis(this.state, report)
@@ -84,11 +103,17 @@ export class GameStore {
           this.clearLostForemen()
           this.archiveManualLosses()
           this.crew.reset()
+          for (const name of fallen) {
+            recordChronicle(this.state, 'fallen', `英烈 · ${name}`,
+              '在站内传染危机中坚守至最后一日，值班簿永久保留其名。', [name])
+          }
         }
         this.refreshGrid()
-        advanceEra(this.state, this.forecast, report)
+        this.checkEra(report)
         advanceEventDay(this.state, { blackout: this.forecast.blackout, radioOnline: this.radioOnline,
           dieselUsed: beforeFuel - this.state.inventory.diesel }, report, fallen)
+        if (!beforeRaid && this.state.operations.gate.raid) soundEngine.alarm()
+        else if (this.state.events.current?.resumeSpeed != null) soundEngine.radioBurst()
         this.refreshGrid()
         this.crewRevision++
         save = true
@@ -117,6 +142,7 @@ export class GameStore {
       const { completed, water } = advanceDig(this.state.excavation, this.geology, this.state.inventory, budget,
         message => report('alert', message), (cell, item, quantity) => queueCargo(this.state, cell, item, quantity))
       if (completed) {
+        soundEngine.pickaxe()
         this.exposedWater += water
         discovered = noteRuin(this.state, job, report)
         this.crew.topologyChanged()
@@ -140,6 +166,7 @@ export class GameStore {
     if (error) return error
     this.crewRevision++
     log(this.state, 'system', `外勤小队已出击 · ${surfaceZones[zone].name}。`)
+    soundEngine.door()
     this.autosave()
     this.publish()
     return null
@@ -147,8 +174,14 @@ export class GameStore {
 
   actOnSurface(action: FieldAction) {
     if (!this.state.expedition) return '没有进行中的外勤行动。'
+    const actor = 'who' in action ? this.state.expedition.party.find(m => m.survivorId === action.who) : undefined
     const error = fieldAction(this.state.expedition, action)
     if (error) return error
+    if (action.kind === 'move') soundEngine.footstep(action.stance === 'run')
+    else if (action.kind === 'shoot') soundEngine.gunshot(actor?.loadout.weapon === 'shotgun' ? 'shotgun' : 'pistol')
+    else if (action.kind === 'reload') soundEngine.reload()
+    else if (action.kind === 'strike') soundEngine.melee()
+    else if (action.kind === 'door' || action.kind === 'pry') soundEngine.door()
     if (this.state.expedition.party.every(member => member.health <= 0)) return this.finishExpedition()
     this.autosave()
     this.publish()
@@ -156,6 +189,7 @@ export class GameStore {
   }
 
   finishExpedition() {
+    const zone = this.state.expedition?.zone
     const result = returnExpedition(this.state)
     if (result === null) return '撤离仍未开放，或队员尚未在同一出口集结。'
     const message = `${result.wiped ? '外勤小队全灭，信标回收结算' : '小队已安全返回'} · ${result.recovered}。`
@@ -163,12 +197,21 @@ export class GameStore {
     this.crewRevision++
     this.refreshGrid()
     log(this.state, result.wiped ? 'alert' : 'system', message)
-    if (result.unlocked) log(this.state, 'system', '工业蓝图已归档，解锁二级水培架与基础制药台。')
+    if (result.unlocked) {
+      log(this.state, 'system', '工业蓝图已归档，解锁二级水培架与基础制药台。')
+      recordChronicle(this.state, 'milestone', '工业蓝图入库归档',
+        '外勤小队带回战前工业蓝图，避难所正式解锁二级水培架与基础制药台。')
+    }
     if (result.fallen.length) {
       this.clearLostForemen()
       this.archiveManualLosses()
       presentMemorial(this.state, result.fallen)
       log(this.state, 'alert', `阵亡名录 · ${result.fallen.join('、')}。`)
+      const zoneName = zone ? surfaceZones[zone].name : '地表废墟'
+      for (const name of result.fallen) {
+        recordChronicle(this.state, 'fallen', `英烈 · ${name}`,
+          `于${zoneName}外勤任务中壮烈牺牲。行动回收：${result.recovered}。`, [name])
+      }
     } else presentReady(this.state, (kind, message) => log(this.state, kind, message), true)
     this.autosave()
     this.publish()
@@ -251,8 +294,13 @@ export class GameStore {
 
   reclaimSite(depth: number) {
     if (this.industryLocked) return
+    const site = ruinAt(this.state.excavation.seed, depth)
     const error = salvageRuin(this.state, depth, (kind, message) => log(this.state, kind, message))
     if (error) return this.notify(error)
+    if (site) {
+      recordChronicle(this.state, 'ruin', `接管第 ${depth} 层 · ${ruins[site.id].name}`,
+        `勘探工班完成整修并接管深层旧址「${ruins[site.id].name}」，纳入 07 号站设施体系。`)
+    }
     this.finishConstruction('遗迹已接管，可使用原有设施与通道。')
   }
 
@@ -289,7 +337,15 @@ export class GameStore {
   get eventReport() { return qualitativeReport(this.state, this.radioOnline) }
 
   answerIncident(key: string, choice: string) {
+    const active = this.state.events.current
+    const activeSpec = active ? events[active.id] : undefined
+    const visible = visibleEvent(this.state)
+    const picked = visible?.choices.find(item => item.id === choice)
     if (!resolveEvent(this.state, key, choice, (kind, message) => log(this.state, kind, message))) return
+    if (activeSpec?.kind === 'story' && activeSpec.stage === 4 && visible) {
+      recordChronicle(this.state, 'story', `事件终章 · ${visible.title}`,
+        `指挥官抉择「${picked?.label ?? '已归档'}」，这段跨日脉络载入 07 号站档案。`)
+    }
     presentReady(this.state, (kind, message) => log(this.state, kind, message), true)
     this.refreshGrid()
     this.crewRevision++
@@ -301,6 +357,7 @@ export class GameStore {
     if (this.state.expedition || this.state.operations.gate.raid) return '请先结束当前行动。'
     if (!this.radioOnline) return '需要已通电的短波无线电台。'
     if (this.state.operations.listened?.day === this.state.day) return null
+    soundEngine.radioBurst()
     const report = listenReport(this.state)
     log(this.state, 'system', `短波监听 · ${report}`)
     this.autosave()
@@ -329,8 +386,16 @@ export class GameStore {
   }
 
   defendGate(action: DefenseAction) {
+    const before = this.state.operations.gate.raid
     const issue = defendTurn(this.state, action, (kind, message) => log(this.state, kind, message))
     if (issue) return this.notify(issue)
+    if (action === 'fire') soundEngine.gunshot('pistol')
+    else soundEngine.door()
+    if (before && !this.state.operations.gate.raid) {
+      const intact = this.state.operations.gate.durability > 0
+      recordChronicle(this.state, 'defense', intact ? '防爆门击退外围试探' : '入口防线遭突破',
+        intact ? '顶层防爆门与忠诚守卫顶住攻势，迫使来犯者撤离。' : '防爆门在交战中失守受损，站内蒙受物资损失，亟待抢修。')
+    }
     this.crewRevision++
     this.autosave()
     this.publish()
@@ -424,7 +489,7 @@ export class GameStore {
     this.crewRevision++
     log(this.state, 'system', message)
     this.refreshGrid()
-    advanceEra(this.state, this.forecast, (kind, text) => log(this.state, kind, text))
+    this.checkEra((kind, text) => log(this.state, kind, text))
     this.autosave()
     this.publish()
     this.notify(message)
@@ -475,6 +540,26 @@ export class GameStore {
       this.publish()
       this.notify('已读取手动存档。')
     }
+  }
+
+  exportJson(): string {
+    return serializeSaveJson(this.state, this.manual)
+  }
+
+  importJson(raw: string): string | null {
+    const parsed = parseSaveJson(raw)
+    if (!parsed.ok || !parsed.data) return parsed.ok ? '存档内容为空。' : parsed.message
+    const restored = structuredClone(parsed.data.automatic)
+    const manual = parsed.data.manual ? structuredClone(parsed.data.manual) : this.manual
+    if (this.persist(restored, manual)) {
+      this.storageIssue = undefined
+      this.manual = manual
+      this.restoreWorld(restored)
+      this.publish()
+      this.notify(`已导入第 ${restored.day} 日存档。`)
+      return null
+    }
+    return '无法写入浏览器本地存储。'
   }
 
   reset() {

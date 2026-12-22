@@ -11,19 +11,23 @@ export class FieldRenderer {
   private readonly sprites = new PixelSpriteCache()
   private readonly beats = new Map<number, number>()
   private readonly flashes = new Map<number, number>()
+  private readonly particles = Array.from({ length: 68 }, (_, i) => ({
+    x: (i * 173 + 29) % 997 / 997,
+    y: (i * 89 + 17) % 613 / 613,
+    speed: 1 + (i % 4) * 0.35,
+    phase: (i * 53) % 360,
+  }))
   private seen: Uint8Array | undefined
   private expedition?: Expedition
   private width = 0
   private tile = 16
-  private dirty = true
-  private visualKey = ''
 
   constructor(private readonly canvas: HTMLCanvasElement) {
     this.ctx = canvas.getContext('2d', { alpha: false })!
-    new ResizeObserver(() => { this.dirty = true }).observe(canvas.parentElement!)
+    new ResizeObserver(() => { this.width = 0 }).observe(canvas.parentElement!)
   }
 
-  changed() { this.dirty = true; this.seen = undefined }
+  changed() { this.seen = undefined }
 
   cell(event: MouseEvent): Point | undefined {
     const box = this.canvas.getBoundingClientRect()
@@ -44,7 +48,6 @@ export class FieldRenderer {
     this.canvas.height = fieldHeight * tile
     this.canvas.style.width = `${Math.min(screen, this.canvas.width / density)}px`
     this.ctx.imageSmoothingEnabled = false
-    this.dirty = true
   }
 
   private terrain(tile: Tile, zone: Expedition['zone'], seed: number) {
@@ -206,6 +209,55 @@ export class FieldRenderer {
     }
   }
 
+  private drawAtmosphere(state: Expedition, member: FieldMember | undefined, time: number) {
+    const { width, height } = this.canvas
+    const px = Math.max(1, Math.round(this.tile / 16))
+
+    // 地表核冬灰烬与酸雨粒子
+    for (const part of this.particles) {
+      if (state.weather === 'acidRain') {
+        const x = Math.round((((part.x * width - time * 0.06 * part.speed) % width) + width) % width / px) * px
+        const y = Math.round(((part.y * height + time * 0.16 * part.speed) % height) / px) * px
+        this.ctx.fillStyle = '#9db89766'
+        this.ctx.fillRect(x, y, px, 4 * px)
+      } else {
+        const sway = Math.sin(time / 850 + part.phase) * 5 * px
+        const x = Math.round((((part.x * width + time * 0.018 * part.speed + sway) % width) + width) % width / px) * px
+        const y = Math.round(((part.y * height + time * (state.weather === 'fallout' ? 0.025 : 0.013) * part.speed) % height) / px) * px
+        this.ctx.fillStyle = state.weather === 'fallout' ? '#d8bf806e' : '#c7c9b658'
+        this.ctx.fillRect(x, y, px * (part.phase % 2 ? 2 : 1), px)
+      }
+    }
+
+    // 低血量暗红暗角与高辐射噪点反馈
+    const focus = member ?? state.party.find(unit => unit.health > 0)
+    const lowHp = !!focus && focus.health < 55
+    const highRad = (!!focus && focus.radiation >= 1.5) || state.weather === 'fallout'
+    const band = Math.max(8, Math.round(Math.min(width, height) * 0.065))
+    if (lowHp) {
+      const pulse = 0.55 + 0.45 * Math.sin(time / 340)
+      const alpha = Math.round((0.18 + (55 - focus.health) / 55 * 0.24) * pulse * 255).toString(16).padStart(2, '0')
+      const tint = `#912a22${alpha}`
+      this.ctx.fillStyle = tint
+      this.ctx.fillRect(0, 0, width, band)
+      this.ctx.fillRect(0, height - band, width, band)
+      this.ctx.fillRect(0, band, band, height - band * 2)
+      this.ctx.fillRect(width - band, band, band, height - band * 2)
+    }
+    if (highRad) {
+      const grain = Math.max(2, px * 2)
+      const count = focus && focus.radiation >= 1.5 ? 46 : 20
+      const step = Math.floor(time / 80)
+      for (let i = 0; i < count; i++) {
+        const h = Math.imul((i + 1) * 2654435761 ^ step * 374761393, 1597334677) >>> 0
+        const gx = Math.floor((h % width) / grain) * grain
+        const gy = Math.floor(((h >>> 12) % height) / grain) * grain
+        this.ctx.fillStyle = i % 3 === 0 ? '#dfc8764c' : '#96a8683d'
+        this.ctx.fillRect(gx, gy, grain, grain)
+      }
+    }
+  }
+
   private place(sprite: HTMLCanvasElement, cell: Point) {
     this.ctx.drawImage(sprite, cell.x * this.tile, cell.y * this.tile, this.tile, this.tile)
   }
@@ -224,23 +276,21 @@ export class FieldRenderer {
       this.changed()
     }
     const youngest = state.sounds.filter(sound => sound.turn === state.turn)
-    let rings = false
     for (const sound of youngest) {
       if (!this.beats.has(sound.id)) this.beats.set(sound.id, time)
-      if (time - this.beats.get(sound.id)! <= 950) rings = true
     }
-    let action = false
     for (const hit of state.impacts) {
       if (!this.flashes.has(hit.id)) this.flashes.set(hit.id, hit.turn === state.turn ? time : time - 600)
-      if (time - this.flashes.get(hit.id)! < 300) action = true
     }
-    const key = `${member?.survivorId}:${target?.x}:${target?.y}:${rings}:${action}`
-    if (!this.dirty && this.visualKey === key && !rings && !action) return
-    this.dirty = false
-    this.visualKey = key
     const sight = this.seen ??= visibility(state)
     this.ctx.fillStyle = '#1b211c'
     this.ctx.fillRect(0, 0, this.canvas.width, this.canvas.height)
+    // 手电光束动态抖动强度（冷战干电池微弱电压波动）
+    const beamJitter = Math.sin(time / 130) * 0.08 + Math.sin(time / 47) * 0.06
+    const beamAlpha = Math.max(0.16, Math.min(0.32, 0.24 + beamJitter))
+    const beamHex = Math.round(beamAlpha * 255).toString(16).padStart(2, '0')
+    const beamTint = `#ddbd70${beamHex}`
+
     for (let y = 0; y < fieldHeight; y++) {
       for (let x = 0; x < fieldWidth; x++) {
         const cell = { x, y }
@@ -252,7 +302,7 @@ export class FieldRenderer {
           continue
         }
         this.place(this.terrain(tile, state.zone, (x * 11 + y * 7) % 6), cell)
-        if (lit === 2) this.fill(cell, '#ddbd703d')
+        if (lit === 2) this.fill(cell, beamTint)
         else if (!lit) this.fill(cell, '#151b18ba')
         if (reachable.has(i) && lit) this.fill(cell, '#a1b89425')
       }
@@ -296,6 +346,7 @@ export class FieldRenderer {
       const elapsed = time - (this.flashes.get(hit.id) ?? time)
       if (elapsed < 300) this.drawImpact(hit, sight, elapsed)
     }
+    this.drawAtmosphere(state, member, time)
     for (const id of this.flashes.keys()) if (!state.impacts.some(hit => hit.id === id)) this.flashes.delete(id)
     for (const id of this.beats.keys()) if (!state.sounds.some(sound => sound.id === id)) this.beats.delete(id)
   }

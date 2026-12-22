@@ -6,7 +6,15 @@ export const initialWorld: WorldVariables = {
 }
 
 export const storySources: Record<StoryId, string> = {
-  door: '门岗记录', pipes: '地下勘察', lungs: '医务档案', radio: '短波抄报',
+  door: '门岗记录',
+  pipes: '地下勘察',
+  lungs: '医务档案',
+  radio: '短波抄报',
+  archives: '民防密档',
+  geothermal: '深层测绘',
+  convoy: '冬线车队',
+  grain: '粮仓检疫',
+  hub: '区域长波',
 }
 
 export const influence = (variable: keyof WorldVariables, delta: number): EventEffect =>
@@ -14,8 +22,8 @@ export const influence = (variable: keyof WorldVariables, delta: number): EventE
 
 export const remember = (flag: string): EventEffect => ({ kind: 'flag', flag })
 
-export function follow(next: EventId, flag: string, effects: readonly EventEffect[] = []) {
-  return { next, flag, after: [9, 11] as const, effects }
+export function follow(next: EventId, flag: string, effects: readonly EventEffect[] = [], after: readonly [number, number] = [9, 11]) {
+  return { next, flag, after, effects }
 }
 
 export function answer(id: string, label: string, intuition: string,

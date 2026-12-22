@@ -121,6 +121,10 @@ export class SectionView {
     this.moveTo(.5 - this.target.width / this.tile / 2, -3, instant)
   }
 
+  panBy(dx: number, dy: number) {
+    this.moveTo(this.targetLeft + dx, this.targetTop + dy)
+  }
+
   changeZoom(delta: number, point = this.center) {
     const oldTile = this.tile
     const zoom = Math.max(1, Math.min(6, this.zoom + delta))

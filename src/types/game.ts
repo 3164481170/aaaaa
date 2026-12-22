@@ -9,11 +9,20 @@ import type { WeatherId } from './surface'
 
 export type Speed = 0 | 1 | 2 | 4
 export type LogKind = 'system' | 'daily' | 'weather' | 'alert'
+export type ChronicleKind = 'milestone' | 'fallen' | 'story' | 'defense' | 'ruin' | 'era'
 
 export interface LogEntry {
   day: number
   kind: LogKind
   message: string
+}
+
+export interface ChronicleEntry {
+  day: number
+  kind: ChronicleKind
+  title: string
+  detail: string
+  names?: string[]
 }
 
 export interface GameState {
@@ -35,5 +44,6 @@ export interface GameState {
   events: EventState
   operations: Operations
   industry: IndustryState
+  chronicle: ChronicleEntry[]
   logs: LogEntry[]
 }

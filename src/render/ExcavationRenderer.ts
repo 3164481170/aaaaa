@@ -42,6 +42,7 @@ interface Debris {
   vx: number
   vy: number
   birth: number
+  spark?: boolean
 }
 
 export class ExcavationRenderer {
@@ -49,11 +50,15 @@ export class ExcavationRenderer {
   private readonly interiors = new Interiors()
   private readonly people = new SurvivorSprites()
   private readonly ctx: CanvasRenderingContext2D
-  private readonly dust = Array.from({ length: 95 }, (_, i) => ({
-    x: (i * 131 + 53) % 997 / 997, y: (i * 41 + 23) % 211 / 211, drift: 1 + i % 5,
+  private readonly dust = Array.from({ length: 120 }, (_, i) => ({
+    x: (i * 131 + 53) % 997 / 997,
+    y: (i * 41 + 23) % 211 / 211,
+    drift: 1 + i % 5,
+    phase: (i * 73) % 360,
   }))
   private debris: Debris[] = []
   private lastEmission = 0
+  private lastSparkEmission = 0
 
   constructor(private readonly canvas: HTMLCanvasElement) {
     this.ctx = canvas.getContext('2d', { alpha: false })!
@@ -72,6 +77,7 @@ export class ExcavationRenderer {
   clearEffects() {
     this.debris = []
     this.lastEmission = 0
+    this.lastSparkEmission = 0
   }
 
   private box(x: number, y: number, w: number, h: number, color: string) {
@@ -97,6 +103,12 @@ export class ExcavationRenderer {
     const waterMain = network.some(room => room.blueprint === 'cistern')
     const airMain = network.some(room => room.blueprint === 'filter' || room.blueprint === 'ventShaft')
     const transport = facilities?.grid.transport
+    const emergency = facilities?.grid.blackout ?? false
+    const powerMargin = facilities
+      ? facilities.grid.generated + facilities.grid.next.charge - facilities.grid.requested
+      : 10
+    const lowVoltage = !emergency && (powerMargin <= 4 || (facilities?.grid.offline.length ?? 0) > 0)
+
     for (let depth = firstDepth; depth <= lastDepth; depth++) {
       const band = bandAt(depth)
       const previousBand = depth > 0 ? bandAt(depth - 1) : undefined
@@ -111,15 +123,13 @@ export class ExcavationRenderer {
         if (opened) {
           this.ctx.drawImage(this.sprites.lining(starter !== undefined || band.support === 'concrete'), left, top, tile, tile)
           if (opened === 'shaft') {
-            // 让竖井开口贯穿上下相邻格，并保留侧面混凝土支撑。
             this.box(left + 3 * pixel, top, 10 * pixel, tile, '#292f29')
             this.ctx.drawImage(this.sprites.ladder(), left, top, tile, tile)
           } else {
-            const emergency = facilities?.grid.blackout ?? false
             this.box(left, top + 2 * pixel, tile, pixel, emergency ? '#6c3e38' : '#7a7858')
             if (waterMain) this.box(left, top + 13 * pixel, tile, pixel, '#657f7a')
             if (airMain) this.box(left, top + 3 * pixel, tile, pixel, '#697956')
-            if ((x + depth) % 4 === 0) this.drawLight(left, top, tile, emergency)
+            if ((x + depth) % 4 === 0) this.drawLight(left, top, tile, emergency, lowVoltage, time, x * 31 + depth * 17)
           }
           if (ruin && x >= ruin.left && x <= ruin.right && opened !== 'shaft') {
             this.drawRuin(ruin.id, industry?.ruins[depth] === 'reused', left, top, pixel, x, ruin.left, ruin.right)
@@ -145,12 +155,16 @@ export class ExcavationRenderer {
               const waterHeight = (rock.risk === 'inrush' ? 5 : 2) * pixel
               this.box(left + pixel, top + tile - waterHeight - pixel, tile - 2 * pixel, waterHeight, '#3e6570')
               this.box(left + 3 * pixel, top + tile - waterHeight - pixel, tile - 6 * pixel, pixel, p.water)
+              this.drawSeepageDrip(left, top, pixel, time, x * 29 + depth * 13, rock.risk === 'inrush')
             } else {
               this.box(left + 2 * pixel, top + 8 * pixel, 12 * pixel, 4 * pixel,
                 rock.risk === 'heat' ? '#9e5f3c55' : '#a4a76248')
             }
             this.ctx.drawImage(this.sprites.risk(rock.risk), left, top, tile, tile)
             if (time % 1100 < 620) this.box(left + pixel, top + pixel, 2 * pixel, pixel, p.alarm)
+          } else if (depth >= 12 && (x * 7 + depth * 11) % 9 === 0 && opened !== 'shaft') {
+            // 深层潮湿巷道偶发渗水滴落
+            this.drawSeepageDrip(left, top, pixel, time, x * 19 + depth * 37, false)
           }
           continue
         }
@@ -174,7 +188,7 @@ export class ExcavationRenderer {
       }
     }
 
-    if (facilities) this.drawFacilities(facilities, camera, time, { firstX, lastX, firstDepth, lastDepth })
+    if (facilities) this.drawFacilities(facilities, camera, time, lowVoltage, running, { firstX, lastX, firstDepth, lastDepth })
     const active = map.queue[0]
     if (active && running && crew.some(person => person.activity === 'dig' && !person.moving && !person.blocked) && active.x >= firstX && active.x <= lastX &&
       active.depth >= firstDepth && active.depth <= lastDepth) this.emitDebris(time, active)
@@ -189,6 +203,57 @@ export class ExcavationRenderer {
       const h = (Math.abs(selection.start.depth - selection.end.depth) + 1) * tile
       this.box(originX + x * tile, originY + depth * tile, w, h, '#e6c98430')
       this.outline(originX + x * tile, originY + depth * tile, w, h, pixel, p.selection)
+    }
+
+    // 低血量 / 高辐射 / 断电时的像素暗角与辐射噪点反馈
+    this.drawStatusOverlay(crew, emergency, weather, time, Math.max(2, Math.round(pixel)))
+  }
+
+  private drawSeepageDrip(left: number, top: number, pixel: number, time: number, seed: number, heavy: boolean) {
+    const period = heavy ? 1050 : 1850
+    const phase = ((time + Math.abs(seed) * 197) % period) / period
+    const col = 4 + (Math.abs(seed) % 8)
+    if (phase < 0.84) {
+      const dropY = 3 + Math.floor(phase / 0.84 * 10)
+      this.box(left + col * pixel, top + dropY * pixel, pixel, 2 * pixel, '#8eb7be')
+    } else {
+      // 落底水花
+      this.box(left + (col - 1) * pixel, top + 13 * pixel, pixel, pixel, '#a8cfd1')
+      this.box(left + (col + 1) * pixel, top + 13 * pixel, pixel, pixel, '#a8cfd1')
+    }
+  }
+
+  private drawStatusOverlay(crew: readonly CrewView[], blackout: boolean, weather: WeatherId, time: number, grain: number) {
+    const { width, height } = this.canvas
+    let minHealth = 100
+    let maxRad = 0
+    for (const agent of crew) {
+      minHealth = Math.min(minHealth, agent.survivor.vitals.health)
+      maxRad = Math.max(maxRad, agent.survivor.vitals.radiationLoad)
+    }
+    const lowHp = minHealth < 45
+    const highRad = maxRad >= 38 || weather === 'fallout'
+    if (!lowHp && !highRad && !blackout) return
+
+    const band = Math.max(8, Math.round(Math.min(width, height) * 0.055))
+    if (lowHp || blackout) {
+      const pulse = 0.55 + 0.45 * Math.sin(time / 420)
+      const alpha = Math.round(((lowHp ? 0.28 : 0.16) * pulse) * 255).toString(16).padStart(2, '0')
+      const tint = `#8e2a23${alpha}`
+      this.box(0, 0, width, band, tint)
+      this.box(0, height - band, width, band, tint)
+      this.box(0, band, band, height - band * 2, tint)
+      this.box(width - band, band, band, height - band * 2, tint)
+    }
+    if (highRad) {
+      const count = maxRad >= 38 ? 38 : 16
+      const step = Math.floor(time / 90)
+      for (let i = 0; i < count; i++) {
+        const h = Math.imul((i + 1) * 2654435761 ^ step * 374761393, 1597334677) >>> 0
+        const gx = Math.floor((h % width) / grain) * grain
+        const gy = Math.floor(((h >>> 12) % height) / grain) * grain
+        this.box(gx, gy, grain, grain, i % 3 === 0 ? '#d8c57842' : '#96a86938')
+      }
     }
   }
 
@@ -245,6 +310,7 @@ export class ExcavationRenderer {
   }
 
   private drawFacilities(frame: FacilityFrame, { originX, originY, tile }: PixelCamera, time: number,
+    lowVoltage: boolean, running: boolean,
     visible: { firstX: number; lastX: number; firstDepth: number; lastDepth: number }) {
     const pixel = tile / 16
     const emergency = frame.grid.blackout
@@ -261,11 +327,16 @@ export class ExcavationRenderer {
         this.box(x + pixel, y + pixel, width - 2 * pixel, height - 2 * pixel, emergency ? '#302521' : '#242c26')
         this.box(x + pixel, y + 2 * pixel, width - 2 * pixel, pixel, emergency ? '#683b34' : '#77694e')
         this.box(x + pixel, y + height - 2 * pixel, width - 2 * pixel, pixel, '#5d5845')
-        this.drawLight(x + Math.floor((width - tile) / (2 * pixel)) * pixel, y - pixel, tile, emergency)
+        this.drawLight(x + Math.floor((width - tile) / (2 * pixel)) * pixel, y - pixel, tile,
+          emergency, lowVoltage, time, room.x * 23 + room.depth * 41)
       }
       const phase = active ? Math.floor(time / 145) % 4 : 0
       const sprite = this.interiors.sprite(room.blueprint, active && !emergency, phase)
       this.ctx.drawImage(sprite, 0, 0, width / pixel, 16, x, y, width, height)
+      // 车床与机房运转时的焊花/电火花粒子
+      if (running && active && !emergency && (room.blueprint === 'workshop' || room.blueprint === 'generator')) {
+        this.emitWorkshopSparks(time, room.x + (bounds.right - bounds.x + 1) * 0.5, room.depth + 0.58)
+      }
       if (emergency) this.box(x, y + pixel, width, tile - 2 * pixel, '#84292236')
       if (room.level === 2) {
         this.box(x + width - 5 * pixel, y + 2 * pixel, 3 * pixel, pixel, p.brass)
@@ -305,10 +376,15 @@ export class ExcavationRenderer {
   private drawSky({ originX, originY, tile }: PixelCamera, time: number, weather: WeatherId) {
     const width = this.canvas.width
     const pixel = tile / 16
-    this.box(0, 0, width, originY, p.sky)
+    this.box(0, 0, width, originY, weather === 'fallout' ? '#3d392d' : weather === 'acidRain' ? '#2c352f' : p.sky)
     const step = 2 * pixel
     for (let i = 0; i < 10; i++) {
-      this.box(0, originY - (i + 1) * step, width, step, i < 3 ? '#5c6155' : i < 6 ? '#4e5951' : '#414d46')
+      const band = weather === 'fallout'
+        ? (i < 3 ? '#6d6247' : i < 6 ? '#5b523e' : '#4a4435')
+        : weather === 'acidRain'
+          ? (i < 3 ? '#516050' : i < 6 ? '#435145' : '#354139')
+          : (i < 3 ? '#5c6155' : i < 6 ? '#4e5951' : '#414d46')
+      this.box(0, originY - (i + 1) * step, width, step, band)
     }
     for (let i = -6; i <= 6; i++) {
       const x = originX + i * 4 * tile + 2 * tile
@@ -317,19 +393,52 @@ export class ExcavationRenderer {
       this.box(x - 3 * pixel, originY - h + 4 * pixel, 7 * pixel, pixel, '#414a41')
       this.box(x + tile, originY - 3 * pixel, tile, 3 * pixel, '#444c40')
     }
+    // 核冬灰烬、沉降尘埃与酸雨粒子
+    const span = Math.max(originY, 3 * tile)
     for (const dust of this.dust) {
-      const dx = Math.round(((dust.x * width + time * .012 * dust.drift) % width) / pixel) * pixel
-      const dy = originY - Math.round(((dust.y * 3 * tile + time * .008 * (1 + dust.drift % 2)) % (3 * tile)) / pixel) * pixel - pixel
-      this.box(dx, dy, pixel * (dust.drift % 3 ? 1 : 2), weather === 'acidRain' ? 3 * pixel : pixel,
-        weather === 'fallout' ? '#d5bc827a' : '#c3c2a880')
+      if (weather === 'acidRain') {
+        const dx = Math.round(((dust.x * width - time * 0.055 * (1 + dust.drift * 0.25)) % width + width) % width / pixel) * pixel
+        const dy = Math.round(((dust.y * span + time * 0.14 * (1 + dust.drift * 0.18)) % span) / pixel) * pixel
+        if (dy < originY) {
+          this.box(dx, dy, pixel, 3 * pixel, '#98b49690')
+          this.box(dx - pixel, dy + 2 * pixel, pixel, 2 * pixel, '#7e9a8165')
+          if (dy > originY - 3 * pixel) {
+            this.box(dx - pixel, originY - pixel, 3 * pixel, pixel, '#b2c8a875')
+          }
+        }
+      } else {
+        const sway = Math.sin(time / 900 + dust.phase) * 6 * pixel
+        const dx = Math.round(((dust.x * width + time * 0.015 * dust.drift + sway) % width + width) % width / pixel) * pixel
+        const dy = Math.round(((dust.y * span + time * (weather === 'fallout' ? 0.022 : 0.012) * (1 + dust.drift % 3)) % span) / pixel) * pixel
+        if (dy < originY) {
+          const color = weather === 'fallout'
+            ? (dust.drift % 2 ? '#d9be7f98' : '#b79f687a')
+            : weather === 'deepFreeze' ? '#d4dcd490' : '#c3c2a885'
+          this.box(dx, dy, pixel * (dust.drift % 3 ? 1 : 2), pixel, color)
+        }
+      }
     }
     this.ctx.drawImage(this.sprites.gate(), originX - 8 * pixel, originY - 2 * tile, 2 * tile, 2 * tile)
   }
 
-  private drawLight(x: number, y: number, tile: number, emergency = false) {
+  private drawLight(x: number, y: number, tile: number, emergency = false, lowVoltage = false, time = 0, seed = 0) {
     const pixel = tile / 16
-    if (emergency) this.box(x + 5 * pixel, y + 3 * pixel, 6 * pixel, pixel, '#b04b41')
-    else this.ctx.drawImage(this.sprites.lamp(), x, y, tile, tile)
+    if (emergency) {
+      this.box(x + 5 * pixel, y + 3 * pixel, 6 * pixel, pixel, '#b04b41')
+    } else {
+      // 低电压日光灯管脉冲闪烁
+      let dim = false
+      if (lowVoltage) {
+        const tick = Math.floor(time / 75) + Math.abs(seed)
+        const pulse = Math.imul(tick, 2246822519) >>> 0
+        dim = (pulse % 17) < 4
+      }
+      if (dim) {
+        this.box(x + 5 * pixel, y + 3 * pixel, 6 * pixel, pixel, '#595849')
+        return
+      }
+      this.ctx.drawImage(this.sprites.lamp(), x, y, tile, tile)
+    }
     for (let row = 0; row < 8; row++) {
       const width = 4 + row
       this.box(x + Math.floor((16 - width) / 2) * pixel, y + (4 + row) * pixel, width * pixel, pixel, emergency ? '#a430303d' : p.amberWash)
@@ -362,15 +471,30 @@ export class ExcavationRenderer {
     })
   }
 
+  private emitWorkshopSparks(time: number, x: number, depth: number) {
+    if (time - this.lastSparkEmission < 260) return
+    if (Math.random() > 0.45) return
+    this.lastSparkEmission = time
+    for (let i = 0; i < 3; i++) {
+      this.debris.push({
+        x, depth, birth: time, spark: true,
+        vx: (Math.random() - 0.5) * 2.4, vy: -0.5 - Math.random() * 0.8,
+      })
+    }
+  }
+
   private drawDebris(time: number, camera: PixelCamera) {
     const { originX, originY, tile } = camera
     const pixel = tile / 16
-    this.debris = this.debris.filter(particle => time - particle.birth < 620)
+    this.debris = this.debris.filter(particle => time - particle.birth < (particle.spark ? 420 : 620))
     for (const particle of this.debris) {
       const age = (time - particle.birth) / 1000
       const x = Math.round((particle.x + particle.vx * age) * 16) * pixel
       const y = Math.round((particle.depth + particle.vy * age + 3 * age * age) * 16) * pixel
-      this.box(originX + x, originY + y, pixel * 2, pixel, age < 0.32 ? p.lamp : riskColors.heat)
+      const color = particle.spark
+        ? (age < 0.16 ? '#fff2b6' : '#f09a4b')
+        : (age < 0.32 ? p.lamp : riskColors.heat)
+      this.box(originX + x, originY + y, particle.spark ? pixel : pixel * 2, pixel, color)
     }
   }
 }

@@ -1,3 +1,7 @@
+import { soundEngine } from './audio/soundEngine'
+import { ChroniclePanel, chronicleDialog } from './ui/chroniclePanel'
+import { OnboardingGuide, onboardingBanner } from './ui/onboarding'
+import { SaveTransferDialog, saveTransferDialog } from './ui/saveTransferDialog'
 import { eraStrip, industryPanel, IndustryPanel } from './ui/industryPanel'
 import { ExpeditionPanel, fieldPanel } from './expedition/panel'
 import './expedition/field.css'
@@ -7,7 +11,7 @@ import { CrewPanel, crewPanel } from './ui/crewPanel'
 import { dayDurationMs } from './data/balance'
 import { resourceIds, resources } from './data/resources'
 import { rooms } from './data/shelter'
-import { weatherCatalog } from './data/surface'
+import { surfaceRadiation, weatherCatalog } from './data/surface'
 import { GameStore } from './game/GameStore'
 import type { GameState, LogKind, Speed } from './types/game'
 import { ConstructionPanel, constructionPanel, networkPanel } from './ui/constructionPanel'
@@ -29,7 +33,14 @@ app.innerHTML = `
       <h1>霜线 <span>地下避难所</span></h1><p>民防工程 · 07 号站</p>
     </div></div>
     <div class="storage">
+      <div class="audio-controls" role="group" aria-label="程序化音频控制">
+        <button id="audio-mute" type="button" title="快捷键 M 切换静音">${soundEngine.isMuted ? '静音' : '音效'}</button>
+        <input id="audio-volume" type="range" min="0" max="100" value="${Math.round(soundEngine.currentVolume * 100)}" aria-label="音量" />
+      </div>
       <button id="open-expedition" class="field-entry" type="button">地表出击</button>
+      <button id="open-chronicle" type="button">编年史</button>
+      <button id="open-transfer" type="button">导入/导出</button>
+      <button id="open-guide" type="button">引导</button>
       <button id="save" type="button">手动存档</button>
       <button id="load" type="button">读取存档</button>
       <button id="reset" type="button" class="reset">重置新档</button>
@@ -40,6 +51,7 @@ app.innerHTML = `
       ${basics.map(id => `<div class="resource"><span>${id === 'power' ? '电力余量' : resources[id].name}</span>
         <div><strong data-resource="${id}"></strong><small>${resources[id].unit}</small></div></div>`).join('')}
     </section>
+    ${onboardingBanner}
     <div class="dashboard">
       <section class="instrument" aria-label="避难所剖面">
         <div class="instrument-head">
@@ -56,10 +68,10 @@ app.innerHTML = `
           <div class="speed">
             <span class="caption">运行倍率</span>
             <div role="group" aria-label="运行倍率">
-              <button type="button" data-speed="0" aria-pressed="false">暂停</button>
-              <button type="button" data-speed="1" aria-pressed="false">1×</button>
-              <button type="button" data-speed="2" aria-pressed="false">2×</button>
-              <button type="button" data-speed="4" aria-pressed="false">4×</button>
+              <button type="button" data-speed="0" aria-pressed="false" title="空格暂停/恢复">暂停</button>
+              <button type="button" data-speed="1" aria-pressed="false" title="快捷键 1">1×</button>
+              <button type="button" data-speed="2" aria-pressed="false" title="快捷键 2">2×</button>
+              <button type="button" data-speed="4" aria-pressed="false" title="快捷键 3">4×</button>
             </div>
           </div>
         </div>
@@ -88,7 +100,7 @@ app.innerHTML = `
         </div>
         <div class="map-readout">
           <strong id="survey"></strong>
-          <p id="map-help">点击邻接岩块或拖动框选 · 中键或右键拖动平移 · 滚轮缩放 · Home 回地面</p>
+          <p id="map-help">点击邻接岩块或拖动框选 · WASD/方向键移镜头 · 空格暂停 · 1/2/3 倍速 · M 静音 · Home 回地面</p>
         </div>
         <div class="room-list" id="rooms" aria-label="已登记设施"></div>
       </section>
@@ -114,11 +126,13 @@ app.innerHTML = `
         </section>
       </aside>
     </div>
-    <footer class="footer"><span><i class="signal" aria-hidden="true"></i> 07 号站 · 本地运行</span>
+    <footer class="footer"><span><i class="signal" aria-hidden="true"></i> 07 号站 · 本地运行 · V10</span>
       <span id="notice" role="status"></span></footer>
   </main>
   ${fieldPanel}
   ${incidentDialog}
+  ${chronicleDialog}
+  ${saveTransferDialog}
   <dialog id="reset-dialog" aria-labelledby="reset-title">
     <h2 id="reset-title">重置新档</h2>
     <p>从第 1 日重新开始。自动存档将被替换，手动存档会保留。</p>
@@ -138,6 +152,9 @@ const crew = new CrewPanel(app, store)
 const industry = new IndustryPanel(store, view)
 const incidents = new EventPanel(store)
 const operations = new OperationsPanel(store, message => { notice.textContent = message })
+const chronicle = new ChroniclePanel()
+const transfer = new SaveTransferDialog(store)
+const guide = new OnboardingGuide()
 const expeditionEntry = byId<HTMLButtonElement>('open-expedition')
 let incoming: GameState['events']['current'] = null
 const bunker = [app.querySelector<HTMLElement>('.masthead')!, app.querySelector<HTMLElement>('main')!]
@@ -158,15 +175,83 @@ for (const button of modeButtons) {
     construction.setMode(mode)
   })
 }
+
+// 音频控制与首次手势解锁 Web Audio
+const unlockAudio = () => soundEngine.unlock()
+window.addEventListener('pointerdown', unlockAudio, { once: true })
+window.addEventListener('keydown', unlockAudio, { once: true })
+const muteButton = byId<HTMLButtonElement>('audio-mute')
+const volumeInput = byId<HTMLInputElement>('audio-volume')
+const syncAudioUi = () => {
+  muteButton.textContent = soundEngine.isMuted ? '静音' : '音效'
+  muteButton.setAttribute('aria-pressed', String(soundEngine.isMuted))
+  volumeInput.value = String(Math.round(soundEngine.currentVolume * 100))
+}
+syncAudioUi()
+muteButton.addEventListener('click', () => {
+  soundEngine.toggleMute()
+  syncAudioUi()
+})
+volumeInput.addEventListener('input', () => {
+  soundEngine.setVolume(Number(volumeInput.value) / 100)
+  syncAudioUi()
+})
+
+byId('open-chronicle').addEventListener('click', () => chronicle.show(store.snapshot))
+byId('open-transfer').addEventListener('click', () => transfer.show())
+byId('open-guide').addEventListener('click', () => guide.reopen())
 byId('surface').addEventListener('click', () => view.home())
 byId('zoom-in').addEventListener('click', () => view.changeZoom(1))
 byId('zoom-out').addEventListener('click', () => view.changeZoom(-1))
+
+let resumeSpeed: Exclude<Speed, 0> = 1
+const isTyping = (target: EventTarget | null) => {
+  if (!(target instanceof HTMLElement)) return false
+  const tag = target.tagName
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable
+}
+const modalOpen = () => resetDialog.open || chronicle.open || transfer.open ||
+  (document.getElementById('incident-dialog') as HTMLDialogElement | null)?.open === true
+
 document.addEventListener('keydown', event => {
-  if (!surface.openOnSurface && event.key === 'Home' && !event.defaultPrevented && !resetDialog.open) {
+  if (event.defaultPrevented || isTyping(event.target) || modalOpen()) return
+  const key = event.key
+  const lower = key.toLowerCase()
+  if (lower === 'm') {
+    event.preventDefault()
+    soundEngine.toggleMute()
+    syncAudioUi()
+    return
+  }
+  if (surface.openOnSurface) return
+  if (key === 'Home') {
     event.preventDefault()
     view.home()
+    return
   }
+  if (key === ' ') {
+    event.preventDefault()
+    const currentSpeed = store.snapshot.speed
+    if (currentSpeed === 0) store.setSpeed(resumeSpeed)
+    else {
+      resumeSpeed = currentSpeed
+      store.setSpeed(0)
+    }
+    return
+  }
+  if (key === '1' || key === '2' || key === '3') {
+    event.preventDefault()
+    const targetSpeed: Speed = key === '1' ? 1 : key === '2' ? 2 : 4
+    resumeSpeed = targetSpeed
+    store.setSpeed(targetSpeed)
+    return
+  }
+  if (lower === 'w') { event.preventDefault(); view.panBy(0, -2.5); return }
+  if (lower === 's') { event.preventDefault(); view.panBy(0, 2.5); return }
+  if (lower === 'a') { event.preventDefault(); view.panBy(-2.5, 0); return }
+  if (lower === 'd') { event.preventDefault(); view.panBy(2.5, 0); return }
 })
+
 const day = byId('day')
 const time = byId('clock-time')
 const progress = byId<HTMLProgressElement>('progress')
@@ -218,8 +303,10 @@ function renderSnapshot(state: Readonly<GameState>) {
 }
 
 store.subscribe(state => {
+  if (state.speed !== 0) resumeSpeed = state.speed
   incoming = state.events.current
   surface.sync(state)
+  chronicle.sync(state)
   incidents.update(surface.openOnSurface ? null : incoming)
   operations.update(state, store.radioOnline)
   const defending = !!state.operations.gate.raid
@@ -286,10 +373,23 @@ window.addEventListener('pagehide', () => store.autosave())
 window.setInterval(() => store.autosave(), 5000)
 
 function frame(now: number) {
-  if (!surface.openOnSurface && !document.hidden && !resetDialog.open) store.advance(now - previous)
+  const pausedByModal = modalOpen()
+  if (!surface.openOnSurface && !document.hidden && !pausedByModal) store.advance(now - previous)
   previous = now
+  const state = store.snapshot
+  const generatorActive = !store.grid.blackout && [...store.grid.active].some(room => room.blueprint === 'generator')
+  const radRate = state.expedition
+    ? surfaceRadiation(state.expedition.zone, state.expedition.weather)
+    : weatherCatalog[state.weather].radiation * (state.weather === 'fallout' ? 0.85 : 0.35)
+  soundEngine.updateAmbient(now, {
+    inBunker: !surface.openOnSurface,
+    running: running && !pausedByModal && !document.hidden,
+    generatorActive,
+    radioOnline: store.radioOnline,
+    radiationRate: document.hidden ? 0 : radRate,
+  })
   if (surface.openOnSurface) surface.draw(now)
-  else view.draw(now, currentWeather, running && !resetDialog.open, store.crewViews)
+  else view.draw(now, currentWeather, running && !pausedByModal, store.crewViews)
   requestAnimationFrame(frame)
 }
 requestAnimationFrame(frame)
