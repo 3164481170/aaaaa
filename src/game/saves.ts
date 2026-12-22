@@ -3,9 +3,11 @@ import { crewPulse, workRoom } from '../sim/survivors'
 import type { Cell } from '../types/geology'
 import { dayDurationMs, maxLogEntries } from '../data/balance'
 import { initialWorld, events } from '../data/events'
+import { newEventState } from '../sim/eventEngine'
+import type { EventId } from '../types/events'
 import { initialInventory, resourceIds } from '../data/resources'
 import { initialUtilities, rooms, starterRooms } from '../data/shelter'
-import { weatherCatalog } from '../data/surface'
+import { surfaceZones, weatherCatalog } from '../data/surface'
 import { cellKey, digDuration, digNeighbors, newExcavation, opening, queueCapacity, starterCell, validCell } from '../sim/geology'
 import type { Excavation } from '../types/geology'
 import { footprint, roomGeometry } from '../sim/construction'
@@ -14,7 +16,7 @@ import type { Facility, RoomId } from '../types/shelter'
 import type { GameState } from '../types/game'
 
 export const storageKey = 'frostline.shelter'
-export const saveVersion = 4
+export const saveVersion = 5
 
 interface SaveData {
   saveVersion: typeof saveVersion
@@ -70,23 +72,56 @@ function isEffect(value: unknown): boolean {
         resourceIds.some(id => id === key) && finite(delta))
     case 'flag':
       return nonempty(value.flag) && (value.durationDays === undefined || natural(value.durationDays))
+    case 'unlockZone':
+      return nonempty(value.zone) && Object.hasOwn(surfaceZones, value.zone)
+    case 'injury':
+      return ['person', 'other', 'crew'].some(target => value.target === target) &&
+        nonempty(value.injury) && Object.hasOwn(injuries, value.injury)
+    case 'vital':
+      return ['person', 'other', 'crew'].some(target => value.target === target) &&
+        ['morale', 'sanity', 'health', 'stamina'].some(vital => value.vital === vital) && finite(value.delta)
     default:
       return false
   }
 }
 
-function isEventState(value: unknown): boolean {
+const isSpeed = (value: unknown) => value === 0 || value === 1 || value === 2 || value === 4
+const isEventId = (value: unknown): value is EventId => nonempty(value) && Object.hasOwn(events, value)
+const isCast = (value: Record<string, unknown>) =>
+  (value.personId === undefined || nonempty(value.personId)) && (value.otherId === undefined || nonempty(value.otherId))
+
+function isActiveEvent(value: unknown, day: number, speed: unknown): boolean {
+  if (value === null) return true
+  if (!isRecord(value) || !isEventId(value.id) || value.day !== day ||
+    !finite(value.variant) || !Number.isInteger(value.variant) ||
+    !Array.isArray(value.choices) || !value.choices.length ||
+    !isRecord(value.bindings) || !isCast(value.bindings)) return false
+  const spec = events[value.id]
+  if (value.variant < -1 || value.variant >= (spec.variants?.length ?? 0)) return false
+  const choices = spec.variants?.[value.variant]?.choices ?? spec.choices
+  const { bindings } = value
+  return ['person', 'trait', 'other', 'scarce'].every(field => nonempty(bindings[field])) &&
+    value.choices.every(id => choices.some(choice => choice.id === id)) &&
+    new Set(value.choices).size === value.choices.length &&
+    (spec.kind === 'daily' ? value.resumeSpeed === null : isSpeed(value.resumeSpeed) && speed === 0)
+}
+
+function isEventState(value: unknown, day: number, speed: unknown): boolean {
   if (!isRecord(value) || !isRecord(value.world) || !isRecord(value.flags) ||
-    !Array.isArray(value.pendingFlags) || !isRecord(value.history)) return false
+    !Array.isArray(value.pendingFlags) || !Array.isArray(value.ready) || !isRecord(value.history) ||
+    !natural(value.random) || value.random > 0xffffffff || !natural(value.lastDay) || value.lastDay > day) return false
   const { world } = value
   return Object.keys(initialWorld).every(key => finite(world[key])) &&
-    Object.values(value.flags).every(flag => isRecord(flag) && natural(flag.activatedDay) &&
-      (flag.expiresDay === undefined || natural(flag.expiresDay))) &&
+    Object.values(value.flags).every(flag => isRecord(flag) && natural(flag.activatedDay) && flag.activatedDay <= day &&
+      (flag.expiresDay === undefined || natural(flag.expiresDay) && flag.expiresDay >= flag.activatedDay)) &&
     value.pendingFlags.every(flag => isRecord(flag) && nonempty(flag.flag) && natural(flag.triggerDay) &&
-      typeof flag.source === 'string' && Object.hasOwn(events, flag.source) &&
+      isEventId(flag.source) && isCast(flag) &&
+      (flag.next === undefined || isEventId(flag.next) && events[flag.next].kind === 'story') &&
       Array.isArray(flag.effects) && flag.effects.every(isEffect)) &&
-    Object.entries(value.history).every(([id, entry]) => Object.hasOwn(events, id) &&
-      isRecord(entry) && natural(entry.lastDay) && natural(entry.count))
+    value.ready.every(item => isRecord(item) && isEventId(item.id) && natural(item.dueDay) && item.dueDay <= day) &&
+    Object.entries(value.history).every(([id, entry]) => isEventId(id) &&
+      isRecord(entry) && natural(entry.lastDay) && entry.lastDay <= day && natural(entry.count)) &&
+    isActiveEvent(value.current, day, speed)
 }
 
 function isExcavation(value: unknown): value is Excavation {
@@ -155,12 +190,12 @@ function isGameState(value: unknown): value is GameState {
     })) return false
   const roster = value.survivors
   return finite(value.dayProgressMs) && value.dayProgressMs >= 0 && value.dayProgressMs < dayDurationMs &&
-    (value.speed === 0 || value.speed === 1 || value.speed === 2 || value.speed === 4) &&
+    isSpeed(value.speed) &&
     typeof value.weather === 'string' && Object.hasOwn(weatherCatalog, value.weather) &&
     isRecord(inventory) && resourceIds.every(id => finite(inventory[id]) && inventory[id] >= 0) &&
     Array.isArray(roster) && roster.every(person => isSurvivor(person, excavation, placed, day)) &&
     new Set(roster.map(person => person.id)).size === roster.length &&
-    isEventState(value.events) &&
+    isEventState(value.events, day, value.speed) &&
     Array.isArray(value.logs) && value.logs.length <= maxLogEntries &&
     value.logs.every(entry => isRecord(entry) && natural(entry.day) && typeof entry.message === 'string' &&
       typeof entry.kind === 'string' && ['system', 'daily', 'weather', 'alert'].includes(entry.kind))
@@ -172,11 +207,19 @@ export function readSave(): ReadResult {
     if (raw === null) return { ok: true }
     const data: unknown = JSON.parse(raw)
     if (!isRecord(data)) return { ok: false, message: '存档格式损坏。' }
-    if (![1, 2, 3, saveVersion].some(version => data.saveVersion === version)) {
+    if (![1, 2, 3, 4, saveVersion].some(version => data.saveVersion === version)) {
       return { ok: false, message: '存档版本不兼容。' }
     }
     const migrate = (slot: unknown) => {
       if (data.saveVersion === saveVersion || !isRecord(slot) || !Array.isArray(slot.rooms)) return slot
+      const map = slot.excavation
+      const seed = isRecord(map) && natural(map.seed) ? map.seed : 0x46524f53
+      const baseEvents = newEventState(seed ^ 0x46524f53)
+      const legacy = slot.events
+      const migratedEvents = isRecord(legacy) && isRecord(legacy.world)
+        ? { ...baseEvents, ...legacy, world: { ...baseEvents.world, ...legacy.world },
+          lastDay: natural(slot.day) ? slot.day : 0 } : legacy
+      if (data.saveVersion === 4) return { ...slot, events: migratedEvents }
       const names = slot.rooms
       const placed = data.saveVersion === 3 ? names : starterRooms.filter(room =>
         room.blueprint === 'passage' || room.blueprint === 'blastDoor' || names.includes(room.blueprint))
@@ -192,7 +235,7 @@ export function readSave(): ReadResult {
       }) : slot.survivors
       const inventory = isRecord(slot.inventory) ? { dressings: initialInventory.dressings,
         splints: initialInventory.splints, supportKits: initialInventory.supportKits, ...slot.inventory } : slot.inventory
-      return { ...slot, rooms: placed, utilities: data.saveVersion === 3 ? slot.utilities : { ...initialUtilities },
+      return { ...slot, events: migratedEvents, rooms: placed, utilities: data.saveVersion === 3 ? slot.utilities : { ...initialUtilities },
         crewPulseMs: 0, survivors, inventory,
         excavation: data.saveVersion === 1 ? newExcavation(0x46524f53) : slot.excavation }
     }

@@ -2,7 +2,7 @@ import type { Drop } from './shelter'
 import type { ScarceResource } from './resources'
 
 export type WeatherId = 'overcast' | 'fallout' | 'acidRain' | 'deepFreeze'
-export type ZoneId = 'railDepot' | 'clinic' | 'supplyDepot' | 'seedStation'
+export type ZoneId = 'railDepot' | 'clinic' | 'supplyDepot' | 'seedStation' | 'ridgeStop' | 'pumpAnnex' | 'aidTrailer'
 
 export interface WeatherDefinition {
   name: string

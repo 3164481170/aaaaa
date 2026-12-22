@@ -1,3 +1,4 @@
+import { advanceEventDay, qualitativeReport, resolveEvent, visibleEvent } from '../sim/eventEngine'
 import { professions, workStations } from '../data/survivors'
 import { CrewSimulation, crewPulse, laborFactors, workRoom } from '../sim/survivors'
 import { resourceIds } from '../data/resources'
@@ -68,8 +69,13 @@ export class GameStore {
       if (midnight) {
         closeDay(this.state, forecastGrid(this.state, this.geology, this.exposedWater, laborFactors(this.state.survivors)))
         this.refreshGrid()
+        advanceEventDay(this.state, { blackout: this.forecast.blackout, radioOnline: this.radioOnline },
+          (kind, message) => log(this.state, kind, message))
+        this.refreshGrid()
         this.crewRevision++
         save = true
+        const incident = this.state.events.current
+        if (incident && incident.resumeSpeed !== null) break
       }
     }
     if (save) this.autosave()
@@ -144,6 +150,22 @@ export class GameStore {
   }
 
   get grid() { return this.forecast }
+
+  private get radioOnline() {
+    return [...this.forecast.active].some(room => room.blueprint === 'radio')
+  }
+
+  get incident() { return visibleEvent(this.state) }
+
+  get eventReport() { return qualitativeReport(this.state, this.radioOnline) }
+
+  answerIncident(key: string, choice: string) {
+    if (!resolveEvent(this.state, key, choice, (kind, message) => log(this.state, kind, message))) return
+    this.refreshGrid()
+    this.crewRevision++
+    this.autosave()
+    this.publish()
+  }
 
   private refreshGrid() {
     this.forecast = forecastGrid(this.state, this.geology, this.exposedWater)
@@ -223,6 +245,7 @@ export class GameStore {
   }
 
   setSpeed(speed: Speed) {
+    if (this.state.events.current && this.state.events.current.resumeSpeed !== null) return
     this.state.speed = speed
     this.autosave()
     this.publish()

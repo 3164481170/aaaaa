@@ -1,61 +1,134 @@
 import type { ResourceAmounts, ResourceId } from './resources'
-import type { WeatherId } from './surface'
+import type { WeatherId, ZoneId } from './surface'
+import type { Injury, RoomId } from './shelter'
+import type { Speed } from './game'
 
 export interface WorldVariables {
   radioAwareness: number
   groundwaterContamination: number
   crewStress: number
+  externalHeat: number
+  bunkerGloom: number
+  falloutIntensity: number
+  warlordAttention: number
+  scavengerTrust: number
 }
 
-export type EventId = 'radioReport' | 'railCoordinates' | 'turbidWater' | 'crewRelief' | 'silentMess'
+export type StoryId = 'door' | 'pipes' | 'lungs' | 'radio'
+export type EventId =
+  | 'doorKnock' | 'doorTracks' | 'doorCensus' | 'doorDeparture'
+  | 'pipeEcho' | 'pipeSurvey' | 'pipeSeal' | 'pipeArchive'
+  | 'lungWard' | 'lungLedger' | 'lungSource' | 'lungRecovery'
+  | 'radioReport' | 'radioTrade' | 'railCoordinates' | 'radioFarewell'
+  | 'turbidWater' | 'crewRelief' | 'silentMess' | 'tinBell' | 'dustSeal'
+  | 'bunkCreak' | 'mildewLedger' | 'fuelSediment' | 'fuseLabel' | 'thinSoup'
+  | 'iceLatch' | 'lampLedger' | 'fanBelt' | 'pressureNeedle' | 'paperMap'
+  | 'nightCough' | 'chalkDepth' | 'batteryAcid' | 'seedEnvelope' | 'wireAntenna'
 
+type Range = { min?: number; max?: number }
 export type EventCondition =
-  | { kind: 'day'; min: number }
+  | ({ kind: 'day' | 'population' | 'depth' } & Range)
   | { kind: 'weather'; is: WeatherId }
-  | { kind: 'resource'; resource: ResourceId; min: number }
-  | { kind: 'world'; variable: keyof WorldVariables; min?: number; max?: number }
-  | { kind: 'flag'; flag: string; present: boolean }
+  | { kind: 'room'; room: RoomId }
+  | ({ kind: 'resource'; resource: ResourceId } & Range)
+  | ({ kind: 'world'; variable: keyof WorldVariables } & Range)
+  | { kind: 'flag'; flag: string; present?: boolean }
+  | { kind: 'any'; of: readonly EventCondition[] }
 
+type Target = 'person' | 'other' | 'crew'
 export type EventEffect =
   | { kind: 'world'; variable: keyof WorldVariables; delta: number }
   | { kind: 'resources'; delta: ResourceAmounts }
   | { kind: 'flag'; flag: string; durationDays?: number }
+  | { kind: 'unlockZone'; zone: ZoneId }
+  | { kind: 'vital'; target: Target; vital: 'morale' | 'sanity' | 'stamina' | 'health'; delta: number }
+  | { kind: 'injury'; target: Target; injury: Injury }
 
 export interface DelayedFlag {
   flag: string
-  afterDays: number
-  effects: readonly EventEffect[]
+  after: readonly [min: number, max: number]
+  effects?: readonly EventEffect[]
+  next?: EventId
 }
 
-export interface ScheduledFlag extends Omit<DelayedFlag, 'afterDays'> {
+export interface Cast {
+  personId?: string
+  otherId?: string
+}
+
+export interface ScheduledFlag extends Cast {
+  flag: string
   triggerDay: number
   source: EventId
+  effects: readonly EventEffect[]
+  next?: EventId
 }
 
 export interface EventChoice {
   id: string
   label: string
-  intuition?: string
-  effects: readonly EventEffect[]
-  delayedFlags: readonly DelayedFlag[]
+  intuition: string
+  conditions?: readonly EventCondition[]
+  effects?: readonly EventEffect[]
+  delayedFlags?: readonly DelayedFlag[]
 }
 
 export type VisibleEventChoice = Pick<EventChoice, 'id' | 'label' | 'intuition'>
 
-export interface EventDefinition {
+export interface EventVariant {
+  when: readonly EventCondition[]
+  title?: string
+  description: string
+  choices?: readonly EventChoice[]
+}
+
+interface EventText {
   title: string
   description: string
-  conditions: readonly EventCondition[]
-  cooldownDays: number
-  baseWeight: number
-  /** 每次触发后乘以此系数，范围 0–1。 */
-  repeatWeightMultiplier: number
+  conditions?: readonly EventCondition[]
   choices: readonly EventChoice[]
+  variants?: readonly EventVariant[]
+}
+
+export type EventDefinition = EventText & (
+  { kind: 'daily'; family: 'crew' | 'utilities' | 'weather' | 'supplies' | 'signal'
+    cooldownDays: number; baseWeight: number; repeatWeightMultiplier: number }
+  | { kind: 'story'; story: StoryId; stage: 1 | 2 | 3 | 4 }
+)
+
+export interface EventBindings extends Cast {
+  person: string
+  trait: string
+  other: string
+  scarce: string
+}
+
+export interface PendingEvent {
+  id: EventId
+  day: number
+  variant: number
+  bindings: EventBindings
+  choices: readonly string[]
+  resumeSpeed: Speed | null
+}
+
+export interface VisibleEvent {
+  key: string
+  day: number
+  major: boolean
+  source: string
+  title: string
+  description: string
+  choices: VisibleEventChoice[]
 }
 
 export interface EventState {
   world: WorldVariables
   flags: Record<string, { activatedDay: number; expiresDay?: number }>
   pendingFlags: ScheduledFlag[]
+  ready: { id: EventId; dueDay: number }[]
   history: Partial<Record<EventId, { lastDay: number; count: number }>>
+  current: PendingEvent | null
+  random: number
+  lastDay: number
 }

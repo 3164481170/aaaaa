@@ -1,3 +1,4 @@
+import { EventPanel, incidentDialog, incomingReport } from './ui/eventPanel'
 import { CrewPanel, crewPanel } from './ui/crewPanel'
 import { dayDurationMs } from './data/balance'
 import { resourceIds, resources } from './data/resources'
@@ -8,6 +9,8 @@ import type { GameState, LogKind, Speed } from './types/game'
 import { ConstructionPanel, constructionPanel, networkPanel } from './ui/constructionPanel'
 import { SectionView } from './ui/section'
 import './style.css'
+
+if (import.meta.env.DEV) void import('./dev/eventsDebug').then(module => module.installEventAudit())
 
 const app = document.querySelector<HTMLDivElement>('#app')!
 const basics = resourceIds.filter(id => resources[id].kind === 'basic')
@@ -91,6 +94,7 @@ app.innerHTML = `
             `<div><dt>${resources[id].name}</dt><dd><strong data-resource="${id}"></strong> <small>${resources[id].unit}</small></dd></div>`,
           ).join('')}</dl>
         </section>
+        ${incomingReport}
         <section class="panel log-panel">
           <div class="panel-head"><h2>值班日志</h2><span>最近记录</span></div>
           <ol id="logs" aria-label="最近值班日志"></ol>
@@ -100,6 +104,7 @@ app.innerHTML = `
     <footer class="footer"><span><i class="signal" aria-hidden="true"></i> 07 号站 · 本地运行</span>
       <span id="notice" role="status"></span></footer>
   </main>
+  ${incidentDialog}
   <dialog id="reset-dialog" aria-labelledby="reset-title">
     <h2 id="reset-title">重置新档</h2>
     <p>从第 1 日重新开始。自动存档将被替换，手动存档会保留。</p>
@@ -116,6 +121,7 @@ const store = new GameStore(message => { notice.textContent = message })
 const view = new SectionView(byId<HTMLCanvasElement>('section'), byId('survey'), byId('job-status'), byId('crew-bubbles'),
   (start, end, kind) => store.excavate(start, end, kind), message => { notice.textContent = message })
 const crew = new CrewPanel(app, store)
+const incidents = new EventPanel(store)
 const construction = new ConstructionPanel(app, store, view)
 const modeButtons = [...app.querySelectorAll<HTMLButtonElement>('button[data-mode]')]
 for (const button of modeButtons) {
@@ -179,6 +185,7 @@ function renderSnapshot(state: Readonly<GameState>) {
 }
 
 store.subscribe(state => {
+  incidents.update(state.events.current)
   view.setMap(state.excavation)
   if (lastCrew !== store.crewRevision) {
     lastCrew = store.crewRevision
@@ -187,6 +194,7 @@ store.subscribe(state => {
   if (lastGrid !== store.grid) {
     lastGrid = store.grid
     construction.update(state)
+    incidents.updateReport()
   }
   running = state.speed !== 0
   for (const [id, element] of values) {

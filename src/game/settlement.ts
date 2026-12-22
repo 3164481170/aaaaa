@@ -1,5 +1,5 @@
 import { dayDurationMs, maxLogEntries, rationResources } from '../data/balance'
-import { initialWorld } from '../data/events'
+import { newEventState } from '../sim/eventEngine'
 import { initialInventory, resourceIds, resources } from '../data/resources'
 import { initialUtilities, starterRooms } from '../data/shelter'
 import { weatherCatalog } from '../data/surface'
@@ -22,7 +22,7 @@ export function newGame(): GameState {
     rooms: [...structuredClone(starterRooms), { blueprint: 'infirmary', x: 2, depth: 2, level: 1 }],
     utilities: { ...initialUtilities },
     survivors,
-    events: { world: { ...initialWorld }, flags: {}, pendingFlags: [], history: {} },
+    events: newEventState(excavation.seed ^ 0x46524f53),
     logs: [{ day: 1, kind: 'system', message: '避难所交接完成，值班记录启用。' }],
   }
 }
@@ -32,11 +32,12 @@ export function log(state: GameState, kind: LogKind, message: string) {
   state.logs.length = Math.min(state.logs.length, maxLogEntries)
 }
 
-function nextWeather(): WeatherId {
+function nextWeather(fallout: number): WeatherId {
   const weighted = Object.entries(weatherCatalog) as [WeatherId, (typeof weatherCatalog)[WeatherId]][]
-  let roll = Math.random() * weighted.reduce((total, [, weather]) => total + weather.weight, 0)
+  const weight = (id: WeatherId, base: number) => id === 'fallout' ? base + Math.max(0, fallout - 30) * .25 : base
+  let roll = Math.random() * weighted.reduce((total, [id, weather]) => total + weight(id, weather.weight), 0)
   for (const [id, weather] of weighted) {
-    roll -= weather.weight
+    roll -= weight(id, weather.weight)
     if (roll < 0) return id
   }
   return 'overcast'
@@ -66,7 +67,7 @@ export function closeDay(state: GameState, grid: GridForecast) {
 
   state.day += 1
   state.dayProgressMs -= dayDurationMs
-  state.weather = nextWeather()
+  state.weather = nextWeather(state.events.world.falloutIntensity)
   const forecast = weatherCatalog[state.weather]
   log(state, 'weather', `地表气象更新 · ${forecast.name}，${forecast.temperature} ℃`)
 }

@@ -237,3 +237,51 @@ dialog form { justify-content: flex-end; }
 @media (max-width: 520px) {
   .crew-select .health { display: inline; }
 }
+
+.signal-report summary {
+  cursor: pointer; padding: 10px 13px; color: #d8ceb3; font-size: 13px; font-weight: 700;
+}
+.signal-copy { padding: 0 13px 10px; font-size: 11px; color: var(--muted); line-height: 1.58; }
+.signal-copy p + p { margin-top: 5px; }
+.signal-copy .coordinate-file { color: #d7bf91; border-top: 1px solid var(--border); padding-top: 6px; }
+
+.incident {
+  width: min(620px, calc(100vw - 32px)); max-height: min(90dvh, 750px); overflow: auto;
+  padding: 0; background: #d2c29b; color: #26271e; border: 1px solid #ad956b;
+  box-shadow: 0 0 0 4px #2b2b20, 0 18px 76px #080a07a8;
+  color-scheme: light;
+}
+.incident::backdrop { background: #10120cc9; }
+.incident[data-major=false] {
+  margin: 0; position: fixed; inset: auto 20px 20px auto;
+  width: min(390px, calc(100vw - 32px)); z-index: 8; max-height: 80dvh;
+}
+.incident-header {
+  display: flex; align-items: center; gap: 11px; padding: 13px 22px;
+  background: #bbae87; border-bottom: 1px solid #948467;
+  color: #38392e; font-size: 12px; font-weight: 700; letter-spacing: .15em;
+}
+.incident-glyph { width: 10px; height: 10px; background: #7e422f; box-shadow: inset 2px 2px #a66649; }
+#incident-date { margin-left: auto; font: 12px var(--mono); }
+.incident-body { padding: 22px 23px 14px; }
+.incident-status { color: #793e2b; font-size: 11px; font-weight: 750; letter-spacing: .12em; }
+.incident h2 { margin-top: 9px; color: #25271e; font-size: 25px; letter-spacing: .08em; }
+#incident-description { margin-top: 13px; color: #37352a; line-height: 1.78; font-size: 14px; }
+.incident-actions { display: grid; gap: 8px; padding: 1px 23px 24px; }
+.incident-choice {
+  display: grid; gap: 4px; width: 100%; padding: 10px 12px;
+  background: #c6b58d; border: 1px solid #9e8b67; color: #302b22;
+  text-align: left; line-height: 1.48;
+}
+.incident-choice:hover { color: #2b2419; background: #ddc79a; border-color: #795836; }
+.incident-choice:focus-visible { outline: 2px solid #834934; outline-offset: -2px; }
+.incident-choice strong { font-size: 13px; }
+.incident-choice span { color: #564537; font-size: 12px; }
+.incident[data-major=false] .incident-body { padding-top: 15px; }
+.incident[data-major=false] h2 { font-size: 19px; }
+@media (max-width: 520px) {
+  .incident[data-major=false] { right: 16px; bottom: 12px; }
+  .incident-header { padding-inline: 15px; }
+  .incident-body { padding: 16px 15px 12px; }
+  .incident-actions { padding: 0 15px 15px; }
+}
