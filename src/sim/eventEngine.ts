@@ -142,9 +142,9 @@ function bind(state: GameState): EventBindings {
     trait: trait ? traitNames[trait] : '沉着', scarce: resources[scarce].name }
 }
 
-type TextField = 'person' | 'other' | 'trait' | 'scarce'
+type TextField = 'person' | 'other' | 'trait' | 'scarce' | 'fallen'
 function render(text: string, bindings: EventBindings) {
-  return text.replace(/\{\{(person|other|trait|scarce)\}\}/g, (_, key: TextField) => bindings[key])
+  return text.replace(/\{\{(person|other|trait|scarce|fallen)\}\}/g, (_, key: TextField) => bindings[key] ?? '')
 }
 
 function choicesFor(pending: PendingEvent): readonly EventChoice[] {
@@ -158,8 +158,8 @@ export function visibleEvent(state: Readonly<GameState>): VisibleEvent | null {
   const spec = events[pending.id]
   const variant = spec.variants?.[pending.variant]
   return {
-    key: `${pending.id}:${pending.day}`, day: pending.day, major: spec.kind === 'story',
-    source: spec.kind === 'story' ? storySources[spec.story] : '驻站值班记录',
+    key: `${pending.id}:${pending.day}`, day: pending.day, major: spec.kind !== 'daily',
+    source: spec.kind === 'story' ? storySources[spec.story] : spec.kind === 'memorial' ? '站内悼念档案' : '驻站值班记录',
     title: render(variant?.title ?? spec.title, pending.bindings),
     description: render(variant?.description ?? spec.description, pending.bindings),
     choices: choicesFor(pending).filter(choice => pending.choices.includes(choice.id)).map(choice => ({
@@ -175,11 +175,16 @@ function present(state: GameState, id: EventId): boolean {
   if (!eligible.length) return false
   state.events.current = {
     id, day: state.day, variant, bindings: bind(state), choices: eligible.map(choice => choice.id),
-    resumeSpeed: spec.kind === 'story' ? state.speed : null,
+    resumeSpeed: spec.kind !== 'daily' ? state.speed : null,
   }
-  if (spec.kind === 'story') state.speed = 0
+  if (spec.kind !== 'daily') state.speed = 0
   state.events.history[id] = { lastDay: state.day, count: (state.events.history[id]?.count ?? 0) + 1 }
   return true
+}
+
+export function presentMemorial(state: GameState, names: readonly string[]) {
+  if (!names.length || !present(state, 'fieldMemorial') || !state.events.current) return
+  state.events.current.bindings.fallen = names.join('、')
 }
 
 function dailyCandidate(state: GameState): EventId | undefined {

@@ -265,7 +265,8 @@ export class CrewSimulation {
       const confinement = person.traits.includes('claustrophobic') && person.position.depth >= 6 ? 12 : 0
       vitals.health = Math.max(1, clamp(vitals.health - (harm + scarcity * .7 + strain * .22) * dayPart))
       vitals.sanity = clamp(vitals.sanity + (2 - scarcity * .65 - confinement - strain * .15) * dayPart)
-      vitals.morale = clamp(vitals.morale + (1 - scarcity * .65 - harm * .12) * dayPart)
+      const grieving = state.day < (person.griefUntil ?? 0)
+      vitals.morale = clamp(vitals.morale + (1 - scarcity * .65 - harm * .12 - (grieving ? 5 : 0)) * dayPart)
       if (vitals.radiationLoad >= 55) applyInjury(person, 'radiationSickness', report)
       const airway = state.utilities.dust * .6 + state.utilities.carbonMonoxide
       if (airway >= (person.traits.includes('smoker') ? 48 : 70) && vitals.health < 83) {

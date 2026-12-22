@@ -2,7 +2,7 @@ import type { Cell } from './geology'
 import type { ResourceAmounts } from './resources'
 
 export type RoomId = 'passage' | 'blastDoor' | 'pantry' | 'quarters' | 'generator' | 'battery'
-  | 'filter' | 'cistern' | 'greenhouse' | 'mushroom' | 'workshop' | 'infirmary' | 'radio'
+  | 'filter' | 'cistern' | 'greenhouse' | 'mushroom' | 'workshop' | 'infirmary' | 'radio' | 'pharmacy'
 
 export interface Facility extends Cell {
   blueprint: RoomId
@@ -33,10 +33,11 @@ export interface RoomBlueprint {
   name: string
   size: { width: number; height: number }
   buildCost: ResourceAmounts
-  dailyUse: Partial<Record<'power' | 'water' | 'diesel' | 'biogas', number>>
+  dailyUse: Partial<Record<'power' | 'water' | 'food' | 'diesel' | 'biogas', number>>
   dailyOutput: ResourceAmounts
   adjacency: readonly AdjacencyRule[]
-  upgrade: { name: string; cost: ResourceAmounts }
+  upgrade: { name: string; cost: ResourceAmounts; requiresProduction?: boolean }
+  requiresProduction?: boolean
   powerPriority?: number
   batteryCapacity?: number
 }
@@ -78,5 +79,6 @@ export interface Survivor {
   waterDay: number
   faintMs: number
   care: { injury: Injury; elapsedMs: number } | null
+  griefUntil?: number
   work: Partial<Record<string, { effort: number; ms: number }>>
 }

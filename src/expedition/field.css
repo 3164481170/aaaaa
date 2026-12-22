@@ -130,3 +130,5 @@
   .zone-grid { padding: 9px; gap: 5px; }
   .field-banner { padding-top: 13px; }
 }
+.legend-heat { background: #a9985e; }
+#field-unlock:not(:disabled) { background: #653e2b; color: #f4d6ac; border-color: #ba8761; }

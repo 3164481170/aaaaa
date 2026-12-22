@@ -160,7 +160,7 @@ export class CrewPanel {
         : metric !== 'radiation' && value < 35)
     }
     const symptoms = person.injuries.map(injury => injuries[injury].name)
-    this.write('crew-condition', [mentalStates[person.mental].name, ...symptoms].join(' · '))
+    this.write('crew-condition', [mentalStates[person.mental].name, ...(state.day < (person.griefUntil ?? 0) ? ['战友悲痛'] : []), ...symptoms].join(' · '))
     this.element('crew-condition').classList.toggle('critical', person.mental !== 'steady' || !!symptoms.length)
     const view = views.find(item => item.survivor === person)
     const injury = person.injuries.find(tag => tag !== 'insomnia')

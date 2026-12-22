@@ -2,7 +2,7 @@ import { resources, resourceIds } from '../data/resources'
 import { rooms, roomIds } from '../data/shelter'
 import type { GameStore } from '../game/GameStore'
 import type { BuildPreview } from '../render/ExcavationRenderer'
-import { shortages } from '../sim/construction'
+import { productionLock, shortages } from '../sim/construction'
 import type { GameState } from '../types/game'
 import type { Cell } from '../types/geology'
 import type { ResourceAmounts } from '../types/resources'
@@ -158,23 +158,26 @@ export class ConstructionPanel {
     const plan = rooms[this.plan]
     const missingBuild = shortages(state.inventory, plan.buildCost)
     const missingTier = shortages(state.inventory, plan.upgrade.cost)
+    const gated = !!plan.requiresProduction && !state.productionUnlocked
+    const gatedTier = !!plan.upgrade.requiresProduction && !state.productionUnlocked
     this.element('build-cost').textContent = `${plan.size.width}×${plan.size.height} 格 · 建造 ${format(plan.buildCost)}${missingBuild.length
-      ? ` · 缺 ${missingBuild.join('、')}` : ''}`
+      ? ` · 缺 ${missingBuild.join('、')}` : ''}${gated ? ` · ${productionLock}` : ''}`
     this.element('tier-cost').textContent = `二级 ${plan.upgrade.name} · ${format(plan.upgrade.cost)}${missingTier.length
-      ? ` · 缺 ${missingTier.join('、')}` : ''}`
-    this.element('tier-cost').classList.toggle('missing-material', missingTier.length > 0)
+      ? ` · 缺 ${missingTier.join('、')}` : ''}${gatedTier ? ` · ${productionLock}` : ''}`
+    this.element('tier-cost').classList.toggle('missing-material', gatedTier || missingTier.length > 0)
     this.element('selected-facility').textContent = selected
       ? `${rooms[selected.blueprint].name} · ${selected.level} 级 · 第 ${selected.depth} 层` : '在剖面上选择一间设施'
     this.element('selected-status').textContent = selected
       ? grid.active.has(selected) ? '设施运行' : selected.switchedOff ? '机组已停机' : '等候供给' : ''
     const spec = selected ? rooms[selected.blueprint] : undefined
+    const gatedUpgrade = !!spec?.upgrade.requiresProduction && !state.productionUnlocked
     const missingUpgrade = spec ? shortages(state.inventory, spec.upgrade.cost) : []
     this.element('upgrade-cost').textContent = selected?.level === 1 && spec
       ? `升级至 ${spec.upgrade.name} · ${format(spec.upgrade.cost)}${missingUpgrade.length
-        ? ` · 缺 ${missingUpgrade.join('、')}` : ''}` : ''
-    this.element('upgrade-cost').classList.toggle('missing-material', missingUpgrade.length > 0)
+        ? ` · 缺 ${missingUpgrade.join('、')}` : ''}${gatedUpgrade ? ` · ${productionLock}` : ''}` : ''
+    this.element('upgrade-cost').classList.toggle('missing-material', gatedUpgrade || missingUpgrade.length > 0)
     this.upgrade.hidden = selected?.level !== 1
-    this.upgrade.disabled = missingUpgrade.length > 0
+    this.upgrade.disabled = gatedUpgrade || missingUpgrade.length > 0
     this.demolition.hidden = !selected
     this.generator.hidden = selected?.blueprint !== 'generator'
     this.generator.textContent = selected?.switchedOff ? '启动机组' : '停机'

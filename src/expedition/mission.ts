@@ -1,9 +1,13 @@
+import { weapons } from '../data/combat'
+import { hostileTurn, populateThreats } from './ai'
+import { attack, bleedTurn, reload, roll } from './combat'
+import { noise } from './noise'
 import { fieldItems, initialArmory } from '../data/expedition'
 import { resources } from '../data/resources'
 import { surfaceRadiation } from '../data/surface'
 import { accessibleZones } from '../sim/eventEngine'
 import type {
-  Armory, Expedition, Facing, FieldMember, Loadout, Pocket, Point, SoundKind, Stance,
+  Armory, Expedition, Facing, FieldMember, Loadout, Pocket, Point, Stance,
 } from '../types/expedition'
 import type { GameState } from '../types/game'
 import type { ZoneId } from '../types/surface'
@@ -12,10 +16,6 @@ import { adjacent, entry, generateField, impassable, index, inField, isExit, nei
 import { rememberTerrain, visibility } from './visibility'
 
 const delay = { sneak: 2, run: 1 } as const
-const soundProfiles = { running: 6, door: 2, prying: 7, search: 4 } as const
-export const soundLabels: Record<SoundKind, string> = {
-  running: '快跑', door: '门轴', prying: '撬锁', search: '翻找',
-}
 const gearKeys = Object.keys(initialArmory) as (keyof Armory)[]
 
 export function loadoutError(state: Readonly<GameState>, zone: ZoneId, orders: readonly Loadout[]): string | null {
@@ -58,7 +58,8 @@ export function deploy(state: GameState, zone: ZoneId, orders: readonly Loadout[
       ...entry[i]!, survivorId: person.id,
       loadout: { light: order.light, crowbar: order.crowbar, weapon: order.weapon, secure: order.secure },
       lightOn: false, facing: 'north', ap: 0, maxAp: 0, sealed: false, bag: [], filterSteps: 0,
-      health: person.vitals.health, stamina: person.vitals.stamina, radiation: person.vitals.radiation,
+      armor: 12, loaded: order.weapon === 'none' ? 0 : Math.min(order.ammo, weapons[order.weapon].capacity),
+      stance: 'sneak', health: person.vitals.health, stamina: person.vitals.stamina, radiation: person.vitals.radiation,
       exposure: person.vitals.radiationLoad, injuries: [...person.injuries],
     }
     const add = (item: 'filters' | 'dressings' | 'pistolAmmo' | 'shotgunAmmo', amount: number) => {
@@ -67,7 +68,7 @@ export function deploy(state: GameState, zone: ZoneId, orders: readonly Loadout[
     add('filters', order.filters)
     add('dressings', order.dressings)
     const ammo = ammoFor(order.weapon)
-    if (ammo) add(ammo, order.ammo)
+    if (ammo) add(ammo, order.ammo - member.loaded)
     member.ap = member.maxAp = apLimit(member)
     return member
   })
@@ -81,7 +82,9 @@ export function deploy(state: GameState, zone: ZoneId, orders: readonly Loadout[
     if (ammo) state.armory[ammo] -= order.ammo
   }
   state.sortieCount++
-  const expedition: Expedition = { ...field, zone, seed, weather: state.weather, turn: 1, serial: 0, sounds: [], party }
+  const expedition: Expedition = { ...field, zone, seed, weather: state.weather, turn: 1, serial: 0,
+    sounds: [], party, random: seed, hostiles: [], hotspots: [], impacts: [], extraction: null }
+  populateThreats(expedition)
   rememberTerrain(expedition)
   state.expedition = expedition
   return null
@@ -94,11 +97,14 @@ type MemberAction =
   | { kind: 'take'; cache: string; item: string }
   | { kind: 'packMove'; item: string; pocket: Pocket; point: Point }
   | { kind: 'rotate'; item: string }
+  | { kind: 'shoot' | 'strike'; target: string }
+  | { kind: 'reload' | 'beginExtraction' }
 
 export type FieldAction = { kind: 'endTurn' } | (MemberAction & { who: string })
 
 const blockedByUnit = (state: Expedition, point: Point, member: FieldMember) =>
-  state.party.some(other => other !== member && samePoint(other, point))
+  state.party.some(other => other !== member && other.health > 0 && samePoint(other, point)) ||
+  state.hostiles.some(unit => unit.health > 0 && samePoint(unit, point))
 const cacheAt = (state: Expedition, point: Point) => state.caches.find(cache => samePoint(cache, point))
 const sightAt = (state: Expedition, point: Point) => inField(point) && !!visibility(state)[index(point)]
 
@@ -147,38 +153,18 @@ export function march(state: Expedition, member: FieldMember, stance: Stance) {
   }
 }
 
-function noise(state: Expedition, member: FieldMember, origin: Point, kind: SoundKind) {
-  const radius = soundProfiles[kind]
-  const frontier = [{ ...origin, distance: 0 }]
-  const reached = new Map<number, (typeof frontier)[number]>([[index(origin), frontier[0]!]])
-  while (frontier.length) {
-    frontier.sort((a, b) => b.distance - a.distance)
-    const from = frontier.pop()!
-    if (reached.get(index(from)) !== from) continue
-    for (const point of neighbors(from)) {
-      const tile = state.tiles[index(point)]
-      if (tile === 'wall') continue
-      const distance = from.distance + (tile === 'closed' || tile === 'locked' ? 3 : tile === 'vehicle' ? 2 : 1)
-      const i = index(point)
-      if (distance > radius || distance >= (reached.get(i)?.distance ?? Infinity)) continue
-      const contact = { ...point, distance }
-      reached.set(i, contact)
-      frontier.push(contact)
-    }
-  }
-  state.sounds.push({ id: ++state.serial, actor: member.survivorId, origin: { ...origin },
-    kind, turn: state.turn, radius, reached: [...reached.values()] })
-}
-
 function exposure(state: Expedition, member: FieldMember) {
   if (isExit(state.tiles[index(member)])) return
-  const pools = state.tiles[index(member)] === 'water' ? 3 : 1
+  const hotspot = state.hotspots.some(cell => samePoint(member, cell))
+  const pools = hotspot ? 10 : state.tiles[index(member)] === 'water' ? 3 : 1
   const dose = surfaceRadiation(state.zone, state.weather) * pools * .09
   if (member.filterSteps === 0 && spendSupply(member, 'filters')) member.filterSteps = 7
   const received = dose * (member.filterSteps ? .25 : 1)
   member.radiation += received
   member.exposure = Math.min(100, member.exposure + received)
-  if (member.filterSteps) member.filterSteps--
+  if (member.filterSteps) member.filterSteps = Math.max(0, member.filterSteps - (hotspot ? 2 : 1))
+  if (member.exposure >= 60 && !member.injuries.includes('radiationSickness')) member.injuries.push('radiationSickness')
+  if (member.exposure >= 78) member.health = Math.max(0, member.health - (hotspot ? 6 : 2))
 }
 
 function doorAction(state: Expedition, member: FieldMember, action: { kind: 'door' | 'pry' | 'search'; point: Point }): string | null {
@@ -192,7 +178,7 @@ function doorAction(state: Expedition, member: FieldMember, action: { kind: 'doo
     if (tile === 'open' && blockedByUnit(state, action.point, member)) return '门口有队员。'
     member.ap--
     state.tiles[i] = tile === 'closed' ? 'open' : 'closed'
-    noise(state, member, action.point, 'door')
+    noise(state, member.survivorId, action.point, 'door')
     return null
   }
   if (action.kind === 'pry') {
@@ -202,14 +188,14 @@ function doorAction(state: Expedition, member: FieldMember, action: { kind: 'doo
     member.ap -= 3
     if (cache?.locked) cache.locked = false
     else state.tiles[i] = 'open'
-    noise(state, member, action.point, 'prying')
+    noise(state, member.survivorId, action.point, 'prying')
     return null
   }
   if (!cache || cache.locked || cache.searched) return '容器无法翻找，先检查锁和搜索状态。'
   if (member.ap < 2) return '翻找需要 2 AP。'
   member.ap -= 2
   cache.searched = true
-  noise(state, member, action.point, 'search')
+  noise(state, member.survivorId, action.point, 'search')
   return null
 }
 
@@ -218,18 +204,30 @@ export function fieldAction(state: Expedition, action: FieldAction): string | nu
     state.turn++
     state.sounds = state.sounds.filter(sound => sound.turn >= state.turn - 1)
     for (const member of state.party) {
+      if (member.health <= 0) continue
       exposure(state, member)
+      bleedTurn(state, member)
+      if (state.weather === 'acidRain' && state.tiles[index(member)] !== 'floor') {
+        member.stamina = Math.max(0, member.stamina - 3)
+        member.armor = Math.max(0, member.armor - 2)
+      }
       member.ap = member.maxAp = apLimit(member)
     }
+    const exit = state.extraction
+    if (exit && exit.remaining > 0) noise(state, exit.operator, exit.origin, 'extraction')
+    hostileTurn(state)
+    if (exit && exit.remaining > 0) exit.remaining--
+    rememberTerrain(state)
     return null
   }
-  const member = state.party.find(person => person.survivorId === action.who)
-  if (!member) return '请先选择一名队员。'
+  const member = state.party.find(person => person.survivorId === action.who && person.health > 0)
+  if (!member) return '请先选择一名在战的队员。'
   let issue: string | null = null
   switch (action.kind) {
     case 'move': {
       const movement = march(state, member, action.stance).path(action.point)
       if (!movement.length) return '这格不可达，或超出本回合行动点。'
+      member.stance = action.stance
       for (const step of movement) {
         member.ap -= costToEnter(state.tiles[index(step)], action.stance)
         member.facing = face(member, step)
@@ -237,9 +235,10 @@ export function fieldAction(state: Expedition, action: FieldAction): string | nu
         member.y = step.y
         if (action.stance === 'run') {
           member.stamina = Math.max(0, member.stamina - 1)
-          noise(state, member, step, 'running')
+          noise(state, member.survivorId, step, 'running')
         }
         exposure(state, member)
+        if (member.health <= 0) break
       }
       break
     }
@@ -277,6 +276,23 @@ export function fieldAction(state: Expedition, action: FieldAction): string | nu
       Object.assign(item, next)
       break
     }
+    case 'shoot': case 'strike':
+      issue = attack(state, member, action.target, action.kind)
+      break
+    case 'reload':
+      issue = reload(member)
+      break
+    case 'beginExtraction': {
+      const exit = state.tiles[index(member)]
+      if (exit !== 'shelter' && exit !== 'culvert') return '请让一名队员进入撤离区，才能启动解锁。'
+      if (state.extraction) return '撤离机具已经启动。'
+      if (member.ap < 2) return '启动撤离需要 2 AP。'
+      member.ap -= 2
+      const duration = 3 + Math.floor(roll(state) * 3)
+      state.extraction = { exit, duration, remaining: duration, origin: { x: member.x, y: member.y }, operator: member.survivorId }
+      noise(state, member.survivorId, member, 'extraction')
+      break
+    }
     case 'seal': member.sealed = !member.sealed; break
     case 'organize':
       if (!repack(member)) return '无法自动整理，请手动挪动格位。'
@@ -297,17 +313,49 @@ export function fieldAction(state: Expedition, action: FieldAction): string | nu
 }
 
 export function extractionPoint(state: Expedition): 'shelter' | 'culvert' | null {
-  const exit = state.party[0] && state.tiles[index(state.party[0])]
-  return (exit === 'shelter' || exit === 'culvert') && state.party.every(member => state.tiles[index(member)] === exit)
-    ? exit : null
+  const living = state.party.filter(member => member.health > 0)
+  const extraction = state.extraction
+  if (!extraction || extraction.remaining > 0 || !living.length) return null
+  return living.every(member => state.tiles[index(member)] === extraction.exit) ? extraction.exit : null
 }
 
-export function returnExpedition(state: GameState, emergency: boolean) {
+export function returnExpedition(state: GameState) {
   const mission = state.expedition
-  if (!mission || !emergency && !extractionPoint(mission)) return null
+  const wiped = !!mission && !mission.party.some(member => member.health > 0)
+  if (!mission || !wiped && !extractionPoint(mission)) return null
   const recovered = new Map<string, number>()
+  const fallen: string[] = []
+  let blueprint = false
+  let beaconAllowance = wiped ? 1 : Infinity
+  const credit = (item: FieldMember['bag'][number]['item'], amount: number) => {
+    if (item === 'pistolAmmo' || item === 'shotgunAmmo') state.armory[item] += amount
+    else if (item !== 'pistol' && item !== 'shotgun' && item !== 'flashlight' && item !== 'crowbar') {
+      state.inventory[item] += amount
+      if (item === 'blueprints') blueprint = true
+    }
+    const name = fieldItems[item].name
+    recovered.set(name, (recovered.get(name) ?? 0) + amount)
+  }
   for (const member of mission.party) {
     const person = state.survivors.find(person => person.id === member.survivorId)
+    if (member.health <= 0) {
+      const salvage: string[] = []
+      const secured = member.sealed ? member.bag.filter(item => item.pocket === 'secure' && fieldItems[item.item].secure) : []
+      for (const item of secured.sort((a, b) => Number(b.item === 'blueprints') - Number(a.item === 'blueprints'))) {
+        const amount = Math.min(item.amount, beaconAllowance)
+        if (!amount) continue
+        credit(item.item, amount)
+        beaconAllowance -= amount
+        salvage.push(`${fieldItems[item.item].name} ×${amount}`)
+      }
+      if (person) {
+        fallen.push(person.name)
+        state.fallen.push({ id: person.id, name: person.name, day: state.day, zone: mission.zone,
+          recovered: salvage.join('、') || '未回收遗物' })
+        state.survivors = state.survivors.filter(other => other !== person)
+      }
+      continue
+    }
     if (person) {
       person.position = { x: 0, depth: 0 }
       person.vitals.stamina = member.stamina
@@ -320,18 +368,26 @@ export function returnExpedition(state: GameState, emergency: boolean) {
     if (member.loadout.light) state.armory.flashlight++
     if (member.loadout.crowbar) state.armory.crowbar++
     if (member.loadout.weapon !== 'none') state.armory[member.loadout.weapon]++
-    for (const item of member.bag) {
-      if (emergency && (!member.sealed || item.pocket !== 'secure')) continue
-      if (item.item === 'pistolAmmo' || item.item === 'shotgunAmmo') state.armory[item.item] += item.amount
-      else if (item.item !== 'pistol' && item.item !== 'shotgun' && item.item !== 'flashlight' && item.item !== 'crowbar') {
-        state.inventory[item.item] += item.amount
-      }
-      const name = fieldItems[item.item].name
-      recovered.set(name, (recovered.get(name) ?? 0) + item.amount)
+    const ammo = ammoFor(member.loadout.weapon)
+    if (ammo && member.loaded) credit(ammo, member.loaded)
+    for (const item of member.bag) credit(item.item, item.amount)
+  }
+  const unlocked = blueprint && !state.productionUnlocked
+  if (unlocked) state.productionUnlocked = true
+  if (fallen.length) {
+    const latest = state.fallen.slice(-fallen.length)
+    for (const person of state.survivors) {
+      const close = latest.some(other => (person.relationships[other.id]?.affinity ?? 0) >= 20)
+      person.griefUntil = Math.max(person.griefUntil ?? 0, state.day + (close ? 5 : 3))
+      person.vitals.morale = Math.max(0, person.vitals.morale - (close ? 16 : 9))
+      person.vitals.sanity = Math.max(0, person.vitals.sanity - (close ? 10 : 5))
     }
   }
-  // 保留给下一轮地表警戒结算的短期标志。
-  state.events.flags[emergency ? 'fieldEmergency' : 'fieldReturned'] = { activatedDay: state.day, expiresDay: state.day + 4 }
+  state.events.flags[wiped ? 'fieldWipe' : 'fieldReturned'] = { activatedDay: state.day, expiresDay: state.day + 4 }
+  const world = state.events.world
+  if (fallen.length) world.bunkerGloom = Math.min(100, world.bunkerGloom + 8 + fallen.length * 3)
+  world.externalHeat = Math.min(100, world.externalHeat + (mission.impacts.some(hit => hit.kind === 'shot') ? 8 : 2))
   state.expedition = null
-  return [...recovered].map(([name, quantity]) => `${name} ×${quantity}`).join('、') || '无入库物资'
+  return { recovered: [...recovered].map(([name, quantity]) => `${name} ×${quantity}`).join('、') || '无入库物资',
+    fallen, unlocked, wiped }
 }

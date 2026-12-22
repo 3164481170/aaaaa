@@ -16,6 +16,7 @@ export interface WorldVariables {
 
 export type StoryId = 'door' | 'pipes' | 'lungs' | 'radio'
 export type EventId =
+  | 'fieldMemorial'
   | 'doorKnock' | 'doorTracks' | 'doorCensus' | 'doorDeparture'
   | 'pipeEcho' | 'pipeSurvey' | 'pipeSeal' | 'pipeArchive'
   | 'lungWard' | 'lungLedger' | 'lungSource' | 'lungRecovery'
@@ -94,6 +95,7 @@ export type EventDefinition = EventText & (
   { kind: 'daily'; family: 'crew' | 'utilities' | 'weather' | 'supplies' | 'signal'
     cooldownDays: number; baseWeight: number; repeatWeightMultiplier: number }
   | { kind: 'story'; story: StoryId; stage: 1 | 2 | 3 | 4 }
+  | { kind: 'memorial' }
 )
 
 export interface EventBindings extends Cast {
@@ -101,6 +103,7 @@ export interface EventBindings extends Cast {
   trait: string
   other: string
   scarce: string
+  fallen?: string
 }
 
 export interface PendingEvent {

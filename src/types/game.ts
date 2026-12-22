@@ -24,6 +24,8 @@ export interface GameState {
   armory: Armory
   expedition: Expedition | null
   sortieCount: number
+  productionUnlocked: boolean
+  fallen: { id: string; name: string; zone: Expedition['zone']; day: number; recovered: string }[]
   excavation: Excavation
   rooms: Facility[]
   utilities: UtilityState

@@ -42,6 +42,9 @@ export interface FieldMember extends Point {
   health: number
   injuries: Injury[]
   filterSteps: number
+  armor: number
+  loaded: number
+  stance: Stance
 }
 
 export interface FieldContainer extends Point {
@@ -52,18 +55,53 @@ export interface FieldContainer extends Point {
   loot: (Supply & { id: string })[]
 }
 
-export type SoundKind = 'running' | 'door' | 'prying' | 'search'
+export type SoundKind = 'running' | 'door' | 'prying' | 'search' | 'gunfire' | 'extraction'
 export interface SoundPulse {
   id: number
   origin: Point
-  actor: SurvivorId
+  actor: string
   kind: SoundKind
   radius: number
   turn: number
   reached: (Point & { distance: number })[]
 }
 
+export type HostileKind = 'scavenger' | 'patrol' | 'hound'
+
+export interface Hostile extends Point {
+  id: string
+  kind: HostileKind
+  health: number
+  armor: number
+  home: Point
+  alert: Point | null
+  alertTurn: number
+}
+
+export interface Impact {
+  id: number
+  turn: number
+  from: Point
+  to: Point
+  kind: 'shot' | 'strike' | 'bleed'
+  damage: number
+  hostile: boolean
+}
+
+export interface Extraction {
+  exit: 'shelter' | 'culvert'
+  duration: number
+  remaining: number
+  origin: Point
+  operator: SurvivorId
+}
+
 export interface Expedition {
+  random: number
+  hostiles: Hostile[]
+  hotspots: Point[]
+  impacts: Impact[]
+  extraction: Extraction | null
   zone: ZoneId
   seed: number
   weather: WeatherId

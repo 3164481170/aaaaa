@@ -1,3 +1,6 @@
+import { hostileProfiles, soundProfiles, weapons } from '../data/combat'
+import { populateThreats } from './ai'
+import type { Expedition } from '../types/expedition'
 import { fieldItems, initialArmory } from '../data/expedition'
 import { injuries } from '../data/survivors'
 import { surfaceZones, weatherCatalog } from '../data/surface'
@@ -30,6 +33,7 @@ function validMember(raw: unknown, known: ReadonlySet<string>): raw is FieldMemb
     typeof raw.lightOn !== 'boolean' || typeof raw.sealed !== 'boolean' ||
     !integer(raw.ap) || !integer(raw.maxAp) || raw.ap > raw.maxAp ||
     !number(raw.stamina) || raw.stamina > 100 || !number(raw.health) || raw.health > 100 ||
+    !integer(raw.armor) || raw.armor > 20 || !integer(raw.loaded) || !listed(raw.stance, ['sneak','run']) ||
     !number(raw.radiation) || !number(raw.exposure) || raw.exposure > 100 ||
     !integer(raw.filterSteps) || raw.filterSteps > 7 || !Array.isArray(raw.injuries) ||
     !raw.injuries.every(injury => string(injury) && Object.hasOwn(injuries, injury)) ||
@@ -41,7 +45,8 @@ function validMember(raw: unknown, known: ReadonlySet<string>): raw is FieldMemb
   if (!raw.bag.every(item => record(item) && supply(item) && point(item) &&
     listed(item.pocket, ['pack', 'secure']) && typeof item.rotated === 'boolean')) return false
   const member = raw as unknown as FieldMember
-  return member.maxAp === apLimit(member) && member.bag.every(item => fits(member, item))
+  return member.loaded <= (member.loadout.weapon === 'none' ? 0 : weapons[member.loadout.weapon].capacity) &&
+    member.maxAp === apLimit(member) && member.bag.every(item => fits(member, item))
 }
 
 export function validExpedition(value: unknown, roster: ReadonlySet<string>): boolean {
@@ -53,12 +58,15 @@ export function validExpedition(value: unknown, roster: ReadonlySet<string>): bo
     !Array.isArray(value.tiles) || value.tiles.length !== fieldArea || !value.tiles.every(tile => listed(tile, allowedTiles)) ||
     !Array.isArray(value.memory) || value.memory.length !== fieldArea ||
     !value.memory.every(tile => tile === null || listed(tile, allowedTiles)) ||
-    !Array.isArray(value.caches) || !Array.isArray(value.sounds)) return false
+    !Array.isArray(value.caches) || !Array.isArray(value.sounds) || !Array.isArray(value.hostiles) ||
+    !Array.isArray(value.hotspots) || !value.hotspots.every(point) || !Array.isArray(value.impacts) ||
+    value.impacts.length > 48 || !integer(value.random) || value.random > 0xffffffff) return false
   const { tiles, party } = value
-  if (!party.every(member => validMember(member, roster) && !impassable(tiles[index(member)]))) return false
+  if (!party.every(member => validMember(member, roster) && (member.health <= 0 || !impassable(tiles[index(member)])))) return false
   const checked: FieldMember[] = party
   const partyIds = new Set(checked.map(member => member.survivorId))
-  if (partyIds.size !== checked.length || new Set(checked.map(index)).size !== checked.length) return false
+  const living = checked.filter(member => member.health > 0)
+  if (!living.length || partyIds.size !== checked.length || new Set(living.map(index)).size !== living.length) return false
   const items = new Set<string>()
   const seen = (id: string) => {
     const already = items.has(id)
@@ -66,7 +74,7 @@ export function validExpedition(value: unknown, roster: ReadonlySet<string>): bo
     return !already
   }
   if (!checked.every(member => member.bag.every(item => seen(item.id)))) return false
-  const occupied = new Set(checked.map(index))
+  const occupied = new Set(living.map(index))
   const caches = new Set<string>()
   for (const cache of value.caches) {
     if (!record(cache) || !point(cache) || !string(cache.id) || caches.has(cache.id) ||
@@ -78,15 +86,42 @@ export function validExpedition(value: unknown, roster: ReadonlySet<string>): bo
     occupied.add(index(cache))
   }
   const { turn, serial } = value
+  const enemies = new Set<string>()
+  for (const enemy of value.hostiles) {
+    if (!point(enemy) || !string(enemy.id) || enemies.has(enemy.id) || !string(enemy.kind) ||
+      !Object.hasOwn(hostileProfiles, enemy.kind) || !number(enemy.health) || enemy.health > 100 ||
+      !integer(enemy.armor) || !point(enemy.home) || (enemy.alert !== null && !point(enemy.alert)) ||
+      !integer(enemy.alertTurn) || enemy.alertTurn > turn) return false
+    if (enemy.health > 0 && (occupied.has(index(enemy)) || impassable(tiles[index(enemy)]))) return false
+    if (enemy.health > 0) occupied.add(index(enemy))
+    enemies.add(enemy.id)
+  }
+  const exit = value.extraction
+  if (exit !== null && (!record(exit) || !listed(exit.exit, ['shelter','culvert']) || !point(exit.origin) ||
+    tiles[index(exit.origin)] !== exit.exit || !string(exit.operator) || !partyIds.has(exit.operator) ||
+    !integer(exit.duration) || exit.duration < 3 || exit.duration > 5 ||
+    !integer(exit.remaining) || exit.remaining > exit.duration)) return false
+  if (!value.impacts.every(hit => record(hit) && integer(hit.id) && hit.id > 0 && hit.id <= serial &&
+    integer(hit.turn) && hit.turn <= turn && point(hit.from) && point(hit.to) &&
+    listed(hit.kind, ['shot','strike','bleed']) && number(hit.damage) && typeof hit.hostile === 'boolean')) return false
   const pulses = new Set<number>()
   return value.sounds.every(sound => {
     if (!record(sound) || !integer(sound.id) || sound.id < 1 || sound.id > serial || pulses.has(sound.id) ||
-      !point(sound.origin) || !string(sound.actor) || !partyIds.has(sound.actor) ||
+      !point(sound.origin) || !string(sound.actor) || !partyIds.has(sound.actor) && !enemies.has(sound.actor) ||
       !integer(sound.turn) || sound.turn < Math.max(1, turn - 1) || sound.turn > turn ||
-      !integer(sound.radius) || sound.radius > 7 || !listed(sound.kind, ['running', 'door', 'prying', 'search']) ||
+      !integer(sound.radius) || !string(sound.kind) || !Object.hasOwn(soundProfiles, sound.kind) ||
+      sound.radius !== soundProfiles[sound.kind as keyof typeof soundProfiles] ||
       !Array.isArray(sound.reached) || sound.reached.length > fieldArea) return false
     const { radius } = sound
     pulses.add(sound.id)
     return sound.reached.every(cell => record(cell) && point(cell) && integer(cell.distance) && cell.distance <= radius)
   })
+}
+
+export function migrateRound6Field(raw: unknown, roster: ReadonlySet<string>): unknown {
+  if (!record(raw) || !Array.isArray(raw.party)) return raw
+  const upgraded = { ...raw, random: raw.seed, hostiles: [], hotspots: [], impacts: [], extraction: null,
+    party: raw.party.map(member => record(member) ? { ...member, armor: 12, loaded: 0, stance: 'sneak' } : member) }
+  if (validExpedition(upgraded, roster)) populateThreats(upgraded as unknown as Expedition)
+  return upgraded
 }

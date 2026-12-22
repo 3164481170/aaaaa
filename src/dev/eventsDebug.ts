@@ -46,7 +46,7 @@ export function runEventAudit(days = 30, seed = 0x5205, alternate = false) {
         if (recent !== undefined && day - recent <= 29) repeated.push(current.id)
         dailySeen.set(current.id, day)
         if (!visible.description.includes(current.bindings.person) || /\{\{/.test(visible.description)) nameUnbound.push(current.id)
-      } else if (spec.stage > 1) {
+      } else if (spec.kind === 'story' && spec.stage > 1) {
         const awaited = afterDelay.get(current.id)
         if (awaited === undefined || day < awaited) premature.push(current.id)
       }

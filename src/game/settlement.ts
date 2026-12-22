@@ -19,7 +19,7 @@ export function newGame(): GameState {
   return {
     day: 1, dayProgressMs: 0, crewPulseMs: 0, speed: 1, weather: 'overcast',
     inventory: { ...initialInventory },
-    armory: { ...initialArmory }, expedition: null, sortieCount: 0,
+    armory: { ...initialArmory }, expedition: null, sortieCount: 0, productionUnlocked: false, fallen: [],
     excavation,
     rooms: [...structuredClone(starterRooms), { blueprint: 'infirmary', x: 2, depth: 2, level: 1 }],
     utilities: { ...initialUtilities },

@@ -79,7 +79,7 @@ export function generateField(zone: ZoneId, seed: number): Pick<Expedition, 'til
   store(west + 4, 10, style.storage === 'medical' ? 'medical' : 'shelf', false,
     [...rare.slice(0, 1), style.common[0]!])
   store(west + 5, 5, 'safe', true, [
-    ...rare.slice(1), { item: roll() > .5 ? 'blueprints' : 'precisionParts', amount: 1 },
+    ...rare.slice(1), { item: zone === 'relay' || roll() > .5 ? 'blueprints' : 'precisionParts', amount: 1 },
   ])
   store(east + 5, eastY + 2, style.storage, style.storage === 'safe', [style.common[1]!, { item: 'shotgunAmmo', amount: 1 }])
   store(east + 2, eastY + 6, 'shelf', false, [{ item: 'scrap', amount: 2 }, { item: 'pistolAmmo', amount: 2 }])

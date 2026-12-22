@@ -4,7 +4,7 @@ import type { ResourceAmounts } from '../types/resources'
 export const professions: Record<Profession, { name: string; trait: Trait; specialties: readonly RoomId[] }> = {
   veteran: { name: '老兵', trait: 'civilDefense', specialties: ['radio', 'pantry'] },
   electrician: { name: '水电工', trait: 'mechanic', specialties: ['generator', 'cistern', 'battery', 'filter', 'workshop'] },
-  surgeon: { name: '外科医生', trait: 'medic', specialties: ['infirmary'] },
+  surgeon: { name: '外科医生', trait: 'medic', specialties: ['infirmary', 'pharmacy'] },
   agronomist: { name: '农技员', trait: 'agronomist', specialties: ['greenhouse', 'mushroom'] },
   orderly: { name: '战地卫生员', trait: 'medic', specialties: ['infirmary', 'pantry'] },
 }
@@ -77,5 +77,5 @@ export function starterCrew(seed: number): Survivor[] {
 }
 
 export const workStations: readonly RoomId[] = [
-  'generator', 'battery', 'filter', 'cistern', 'greenhouse', 'mushroom', 'workshop', 'infirmary', 'radio', 'pantry',
+  'generator', 'battery', 'filter', 'cistern', 'greenhouse', 'mushroom', 'workshop', 'infirmary', 'radio', 'pantry', 'pharmacy',
 ]

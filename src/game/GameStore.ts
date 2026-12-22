@@ -3,7 +3,7 @@ import type { FieldAction } from '../expedition/mission'
 import type { Loadout } from '../types/expedition'
 import type { ZoneId } from '../types/surface'
 import { surfaceZones } from '../data/surface'
-import { advanceEventDay, qualitativeReport, resolveEvent, visibleEvent } from '../sim/eventEngine'
+import { advanceEventDay, presentMemorial, qualitativeReport, resolveEvent, visibleEvent } from '../sim/eventEngine'
 import { professions, workStations } from '../data/survivors'
 import { CrewSimulation, crewPulse, laborFactors, workRoom } from '../sim/survivors'
 import { resourceIds } from '../data/resources'
@@ -11,7 +11,7 @@ import type { Shift } from '../types/shelter'
 import { rooms } from '../data/shelter'
 import { batteryCapacity, forecastGrid, layoutLinks, surveyUtilitySites } from '../sim/utilities'
 import type { GridForecast } from '../sim/utilities'
-import { inspectPlacement, roomAt, shortages, spend } from '../sim/construction'
+import { inspectPlacement, productionLock, roomAt, shortages, spend } from '../sim/construction'
 import type { Facility, RoomId } from '../types/shelter'
 import { dayDurationMs } from '../data/balance'
 import { advanceDig, digDuration, Geology, planDig } from '../sim/geology'
@@ -129,23 +129,45 @@ export class GameStore {
     if (!this.state.expedition) return '没有进行中的外勤行动。'
     const error = fieldAction(this.state.expedition, action)
     if (error) return error
+    if (this.state.expedition.party.every(member => member.health <= 0)) return this.finishExpedition()
     this.autosave()
     this.publish()
     return null
   }
 
-  finishExpedition(emergency: boolean) {
-    const recovered = returnExpedition(this.state, emergency)
-    if (recovered === null) return '请让全队进入同一处撤离区。'
-    const message = `${emergency ? '应急召回' : '小队已安全返回'} · ${recovered}。`
+  finishExpedition() {
+    const result = returnExpedition(this.state)
+    if (result === null) return '撤离仍未开放，或队员尚未在同一出口集结。'
+    const message = `${result.wiped ? '外勤小队全灭，信标回收结算' : '小队已安全返回'} · ${result.recovered}。`
     this.crew.reset()
     this.crewRevision++
     this.refreshGrid()
-    log(this.state, 'system', message)
+    log(this.state, result.wiped ? 'alert' : 'system', message)
+    if (result.unlocked) log(this.state, 'system', '工业蓝图已归档，解锁二级水培架与基础制药台。')
+    if (result.fallen.length) {
+      this.archiveManualLosses()
+      presentMemorial(this.state, result.fallen)
+      log(this.state, 'alert', `阵亡名录 · ${result.fallen.join('、')}。`)
+    }
     this.autosave()
     this.publish()
     this.notify(message)
     return null
+  }
+
+  private archiveManualLosses() {
+    const manual = this.manual
+    if (!manual || manual.excavation.seed !== this.state.excavation.seed) return
+    const fresh = this.state.fallen.filter(entry => !manual.fallen.some(saved => saved.id === entry.id))
+    if (!fresh.length) return
+    const ids = new Set(fresh.map(entry => entry.id))
+    manual.fallen.push(...structuredClone(fresh))
+    manual.survivors = manual.survivors.filter(person => !ids.has(person.id))
+    if (manual.expedition?.party.some(member => ids.has(member.survivorId))) manual.expedition = null
+    for (const person of manual.survivors) {
+      person.griefUntil = Math.max(person.griefUntil ?? 0, manual.day + 3)
+      person.vitals.morale = Math.max(0, person.vitals.morale - 9)
+    }
   }
 
   assignSurvivor(id: string, cell: Cell | null, shift: Shift) {
@@ -244,6 +266,10 @@ export class GameStore {
     const room = this.facilityAt(cell)
     if (!room || room.level === 2) return
     const upgrade = rooms[room.blueprint].upgrade
+    if (upgrade.requiresProduction && !this.state.productionUnlocked) {
+      this.notify(productionLock)
+      return
+    }
     const missing = shortages(this.state.inventory, upgrade.cost)
     if (missing.length) {
       this.notify(`升级缺口 · ${missing.join('、')}`)

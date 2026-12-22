@@ -1,3 +1,5 @@
+import { hostileProfiles, soundLabels, weapons } from '../data/combat'
+import { shotChance } from './combat'
 import { containerNames, fieldItems, siteStyles } from '../data/expedition'
 import { resources } from '../data/resources'
 import { surfaceRadiation, surfaceZones, weatherCatalog } from '../data/surface'
@@ -9,7 +11,7 @@ import type { GameState } from '../types/game'
 import type { ZoneId } from '../types/surface'
 import { ammoFor, dimensions, encumbrance, loadNames, mass, pocketSize } from './inventory'
 import { adjacent, fieldDirections, impassable, index, inField, isExit, samePoint } from './map'
-import { extractionPoint, loadoutError, march, soundLabels } from './mission'
+import { extractionPoint, loadoutError, march } from './mission'
 import type { FieldAction } from './mission'
 import { FieldRenderer } from './render'
 import { visibility } from './visibility'
@@ -40,13 +42,13 @@ export const fieldPanel = `
           <div class="field-actions-group"><button type="button" id="field-sneak" aria-pressed="true">潜行</button>
             <button type="button" id="field-run" aria-pressed="false">快跑</button>
             <button type="button" id="field-light">开启手电</button>
-            <button type="button" id="field-aim" aria-pressed="false">调整照向</button></div>
+            <button type="button" id="field-aim" aria-pressed="false">调整照向</button><button type="button" id="field-reload">换弹 · 2 AP</button></div>
           <button type="button" id="field-turn">结束回合</button>
         </header>
         <div class="field-map-wrap"><canvas id="field-map" tabindex="0" aria-label="俯视角地表行动地图" aria-describedby="field-map-help"></canvas></div>
         <footer class="field-legend" id="field-map-help">
           <span><i class="legend-sight"></i> 当前视野</span><span><i class="legend-memory"></i> 已探索</span>
-          <span><i class="legend-sound"></i> 声波</span><span><i class="legend-exit"></i> 撤离区</span>
+          <span><i class="legend-sound"></i> 声波</span><span><i class="legend-heat"></i> 辐射热点</span><span><i class="legend-exit"></i> 撤离区</span>
           <span>点击相邻地格或使用方向键移动</span>
         </footer>
         <div class="field-target" id="field-target"></div>
@@ -69,7 +71,7 @@ export const fieldPanel = `
         <section class="field-card field-exit"><h2>撤离</h2>
           <p id="field-exit-status"></p>
           <div class="field-actions-group"><button type="button" id="field-extract">安全撤离</button>
-            <button type="button" id="field-recall" class="reset">应急召回</button></div>
+            <button type="button" id="field-unlock">启动撤离 · 2 AP</button></div>
         </section>
       </aside>
     </div>
@@ -105,7 +107,6 @@ export class ExpeditionPanel {
   private reachable: ReadonlyMap<number, number> = new Map()
   private stance: Stance = 'sneak'
   private aiming = false
-  private recall = false
   private dragOffset = { x: 0, y: 0 }
 
   constructor(private readonly store: GameStore, private readonly setShelterVisible: (visible: boolean) => void) {
@@ -131,15 +132,9 @@ export class ExpeditionPanel {
     this.el('field-rotate').addEventListener('click', () => this.withMember(who => this.item ? { kind: 'rotate', who, item: this.item } : undefined))
     this.el('field-seal').addEventListener('click', () => this.withMember(who => ({ kind: 'seal', who })))
     this.el('field-dress').addEventListener('click', () => this.withMember(who => ({ kind: 'dress', who })))
-    this.el('field-extract').addEventListener('click', () => this.extract(false))
-    this.el('field-recall').addEventListener('click', () => {
-      if (this.recall) this.extract(true)
-      else {
-        this.recall = true
-        this.renderMission()
-        this.notice('再次点击召回。队员带回随身工具及已锁存暗格中的物品，其他背包物资留在地表。')
-      }
-    })
+    this.el('field-extract').addEventListener('click', () => this.extract())
+    this.el('field-unlock').addEventListener('click', () => this.withMember(who => ({ kind: 'beginExtraction', who })))
+    this.el('field-reload').addEventListener('click', () => this.withMember(who => ({ kind: 'reload', who })))
     this.el('field-zones').addEventListener('click', event => {
       const id = (event.target as HTMLElement).closest<HTMLButtonElement>('button[data-zone]')?.dataset.zone
       if (!id || !Object.hasOwn(surfaceZones, id)) return
@@ -160,6 +155,8 @@ export class ExpeditionPanel {
       const kind = (event.target as HTMLElement).closest<HTMLButtonElement>('button[data-interact]')?.dataset.interact
       const point = this.target
       if (point && (kind === 'door' || kind === 'pry' || kind === 'search')) this.withMember(who => ({ kind, who, point }))
+      const threat = point && this.current?.expedition?.hostiles.find(unit => unit.health > 0 && samePoint(unit, point))
+      if (threat && (kind === 'shoot' || kind === 'strike')) this.withMember(who => ({ kind, who, target: threat.id }))
       if (point && kind === 'move') {
         this.target = undefined
         this.withMember(who => ({ kind, who, point, stance: this.stance }))
@@ -193,7 +190,7 @@ export class ExpeditionPanel {
   private el<T extends HTMLElement = HTMLElement>(id: string): T { return document.getElementById(id) as T }
 
   get openOnSurface() { return this.preparing || !!this.current?.expedition }
-  private active() { return this.current?.expedition?.party.find(member => member.survivorId === this.memberId) }
+  private active() { return this.current?.expedition?.party.find(member => member.survivorId === this.memberId && member.health > 0) }
 
   sync(state: Readonly<GameState>) {
     const before = this.missionRef
@@ -205,9 +202,9 @@ export class ExpeditionPanel {
         this.memberId = state.expedition.party[0]!.survivorId
         this.target = undefined
         this.item = undefined
-        this.recall = false
         this.aiming = false
       }
+      if (!this.active()) this.memberId = state.expedition.party.find(member => member.health > 0)?.survivorId ?? ''
       this.showMode(true)
       this.renderMission()
     } else if (before) {
@@ -349,10 +346,17 @@ export class ExpeditionPanel {
   private notice(message: string) { this.el('field-notice').textContent = message }
 
   private act(action: FieldAction) {
-    this.recall = false
     const issue = this.store.actOnSurface(action)
     if (issue) this.notice(issue)
-    else this.notice(action.kind === 'endTurn' ? '新回合开始，队员行动点已恢复。' : '')
+    else if (this.current?.expedition) {
+      const field = this.current.expedition
+      const hit = field.impacts.at(-1)
+      if (action.kind === 'shoot' || action.kind === 'strike') this.notice(hit?.damage ? `命中 · 伤害 ${hit.damage}` : '攻击落空。')
+      else if (action.kind === 'endTurn') {
+        const damage = field.impacts.filter(event => event.hostile && event.turn === field.turn).reduce((sum, event) => sum + event.damage, 0)
+        this.notice(damage ? `敌方回合造成 ${damage} 点伤害。存活队员 AP 已恢复。` : '新回合开始，队员行动点已恢复。')
+      } else this.notice('')
+    }
   }
 
   private withMember(action: (who: string) => FieldAction | undefined) {
@@ -361,8 +365,8 @@ export class ExpeditionPanel {
     if (command) this.act(command)
   }
 
-  private extract(emergency: boolean) {
-    const issue = this.store.finishExpedition(emergency)
+  private extract() {
+    const issue = this.store.finishExpedition()
     if (issue) this.notice(issue)
     else this.el('open-expedition').focus()
   }
@@ -383,11 +387,12 @@ export class ExpeditionPanel {
       this.renderMission()
       return
     }
-    const unit = mission.party.find(other => samePoint(other, point))
+    const unit = mission.party.find(other => other.health > 0 && samePoint(other, point))
     if (unit) { this.selectMember(unit.survivorId); return }
     const kind = mission.memory[index(point)]
     if (!kind) { this.notice('请先照亮或探索这一格。'); return }
-    if (mission.caches.some(cache => samePoint(cache, point)) || impassable(kind) || kind === 'open') {
+    const threat = mission.hostiles.some(enemy => enemy.health > 0 && samePoint(enemy, point)) && visibility(mission)[index(point)]
+    if (threat || mission.caches.some(cache => samePoint(cache, point)) || impassable(kind) || kind === 'open') {
       this.target = point
       this.notice('')
       this.renderMission()
@@ -413,15 +418,18 @@ export class ExpeditionPanel {
     this.el('field-aim').setAttribute('aria-pressed', String(this.aiming))
     this.el<HTMLButtonElement>('field-aim').disabled = !member.lightOn
     this.el('field-aim').textContent = this.aiming ? '点地图定向 · 1 AP' : '调整照向'
+    const ammo = ammoFor(member.loadout.weapon)
+    this.el<HTMLButtonElement>('field-reload').disabled = member.loadout.weapon === 'none' ||
+      member.loaded === weapons[member.loadout.weapon].capacity || !member.bag.some(stack => stack.item === ammo) || member.ap < 2
     this.el('field-members').innerHTML = mission.party.map((unit, i) => {
       const person = state.survivors.find(person => person.id === unit.survivorId)
       const caseNow = unit.survivorId === this.memberId
       const gun = unit.loadout.weapon === 'none' ? '未配武器' : fieldItems[unit.loadout.weapon].name
       const ammo = ammoFor(unit.loadout.weapon)
       const ammunition = unit.bag.reduce((sum, stack) => sum + (stack.item === ammo ? stack.amount : 0), 0)
-      return `<button class="field-member" type="button" data-member="${escape(unit.survivorId)}" aria-pressed="${caseNow}">
+      return `<button class="field-member" type="button" data-member="${escape(unit.survivorId)}" aria-pressed="${caseNow}" ${unit.health <= 0 ? 'disabled' : ''}>
         <span class="member-index member-${i}">${i + 1}</span><span><strong>${escape(person?.name ?? '队员')}</strong>
-        <small>${gun}${ammo ? ` · 弹 ${ammunition}` : ''} · 滤芯 ${unit.filterSteps ? '生效' : '待用'} · 剂量 ${unit.radiation.toFixed(1)}</small></span>
+        <small>${unit.health <= 0 ? '阵亡' : `健康 ${Math.round(unit.health)} · 护甲 ${unit.armor} · ${gun}${ammo ? ` · 弹 ${unit.loaded}/${ammunition}` : ''} · 剂量 ${unit.radiation.toFixed(1)}${unit.injuries.length ? ` · ${unit.injuries.map(tag => injuries[tag].name).join('、')}` : ''}`}</small></span>
         <b data-ap="${unit.ap}">${unit.ap}/${unit.maxAp} AP</b></button>`
     }).join('')
     this.reachable = march(mission, member, this.stance).distances
@@ -434,10 +442,15 @@ export class ExpeditionPanel {
     this.el('field-seal').textContent = member.sealed ? '解封' : '锁存'
     this.el('field-secure').dataset.sealed = String(member.sealed)
     const exit = extractionPoint(mission)
+    const extraction = mission.extraction
     this.el<HTMLButtonElement>('field-extract').disabled = !exit
-    this.el('field-exit-status').textContent = exit
-      ? `全队已在${tileNames[exit]}集结。` : '全队必须到达同一处撤离区。'
-    this.el('field-recall').textContent = this.recall ? '确认应急召回' : '应急召回'
+    const unlock = this.el<HTMLButtonElement>('field-unlock')
+    unlock.disabled = !!extraction || member.ap < 2 || !isExit(mission.tiles[index(member)])
+    unlock.hidden = !!extraction
+    this.el('field-exit-status').textContent = exit ? `全队已在${tileNames[exit]}集结，撤离通道已开放。`
+      : extraction ? extraction.remaining > 0 ? `${tileNames[extraction.exit]}准备中 · 剩余 ${extraction.remaining} 回合 · 敌人正在接近。`
+        : `${tileNames[extraction.exit]}已打开，请集结存活队员。`
+      : '队员进入任一撤离区后可启动解锁。机具会发出巨响。'
     this.renderer.changed()
   }
 
@@ -458,10 +471,17 @@ export class ExpeditionPanel {
     const near = adjacent(member, cell)
     const visible = !!visibility(mission)[index(cell)]
     const tile = visible ? mission.tiles[index(cell)] : mission.memory[index(cell)]
-    const name = cache ? containerNames[cache.kind] : tileNames[tile!] ?? '未识别地格'
+    const enemy = visible ? mission.hostiles.find(unit => unit.health > 0 && samePoint(unit, cell)) : undefined
+    const name = enemy ? hostileProfiles[enemy.kind].name : cache ? containerNames[cache.kind] : tileNames[tile!] ?? '未识别地格'
     const button = (kind: string, label: string) => `<button type="button" data-interact="${kind}">${label}</button>`
     let command = ''
     if (!visible) command = '<span>目标不在当前视野。</span>'
+    else if (enemy) {
+      const chance = shotChance(mission, member, enemy)
+      if (chance && member.loadout.weapon !== 'none') command += button('shoot', `射击 · ${weapons[member.loadout.weapon].ap} AP · ${chance}%`)
+      if (near && member.loadout.crowbar) command += button('strike', '撬棍近击 · 2 AP')
+      command += `<span>${enemy.alert ? '警觉' : '未察觉'} · 伤势 ${enemy.health}/${hostileProfiles[enemy.kind].health}</span>`
+    }
     else if (!near) command = '<span>移动到相邻地格后操作。</span>'
     else if (cache?.locked || tile === 'locked') command = button('pry', '撬锁 · 3 AP')
     else if (cache && !cache.searched) command = button('search', '翻找 · 2 AP')

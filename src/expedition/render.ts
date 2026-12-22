@@ -1,6 +1,6 @@
 import { fieldHeight, fieldWidth, siteStyles } from '../data/expedition'
 import { block, pixels, PixelSpriteCache } from '../render/PixelSpriteCache'
-import type { ContainerKind, Expedition, FieldMember, Point, Tile } from '../types/expedition'
+import type { ContainerKind, Expedition, FieldMember, HostileKind, Impact, Point, Tile } from '../types/expedition'
 import { index, inField, samePoint } from './map'
 import { facingVector, visibility } from './visibility'
 
@@ -10,6 +10,7 @@ export class FieldRenderer {
   private readonly ctx: CanvasRenderingContext2D
   private readonly sprites = new PixelSpriteCache()
   private readonly beats = new Map<number, number>()
+  private readonly flashes = new Map<number, number>()
   private seen: Uint8Array | undefined
   private expedition?: Expedition
   private width = 0
@@ -146,6 +147,65 @@ export class FieldRenderer {
     })
   }
 
+  private enemy(kind: HostileKind, dead: boolean, alert: boolean) {
+    return this.sprites.get(`threat:${kind}:${dead}:${alert}`, 16, () => {
+      const matrix = pixels(16)
+      const r = (x: number, y: number, w: number, h: number, color: string) => block(matrix, x, y, w, h, color)
+      const color = kind === 'patrol' ? '#b46d56' : kind === 'hound' ? '#c49a6e' : '#b08a55'
+      if (dead) { r(4, 9, 9, 3, '#5a3e35'); r(2, 10, 3, 2, '#9b7968'); return matrix }
+      if (kind === 'hound') {
+        r(4, 6, 9, 5, '#504237'); r(5, 6, 7, 3, color); r(2, 7, 4, 3, color)
+        r(4, 5, 1, 2, color); r(4, 11, 2, 2, '#534537'); r(10, 11, 2, 2, '#534537')
+      } else {
+        r(4, 4, 8, 9, '#4c3c34'); r(5, 5, 6, 6, color); r(6, 6, 4, 4, '#332c28')
+        r(10, 9, 4, 2, '#978776')
+      }
+      if (alert) r(7, 1, 2, 2, '#eeae82')
+      return matrix
+    })
+  }
+
+  private stain(variant: number) {
+    return this.sprites.get(`stain:${variant}`, 16, () => {
+      const m = pixels(16)
+      block(m, 4 + variant, 8, 5, 2, '#78443c')
+      block(m, 8, 10, 2, 2, '#673c35')
+      block(m, 10, 7 - variant, 1, 1, '#9a5f4e')
+      return m
+    })
+  }
+
+  private hotspot() {
+    return this.sprites.get('radiation-hotspot', 16, () => {
+      const m = pixels(16)
+      block(m, 1, 1, 14, 1, '#c9b16d')
+      block(m, 1, 14, 14, 1, '#c9b16d')
+      for (const x of [2, 7, 12]) block(m, x, 6 + x % 4, 2, 2, '#a8955a')
+      return m
+    })
+  }
+
+  private drawImpact(hit: Impact, sight: Uint8Array, elapsed: number) {
+    const scale = Math.max(1, Math.round(this.tile / 16))
+    const from = { x: (hit.from.x + .5) * this.tile, y: (hit.from.y + .5) * this.tile }
+    const to = { x: (hit.to.x + .5) * this.tile, y: (hit.to.y + .5) * this.tile }
+    if (hit.kind === 'shot' && elapsed < 115 && sight[index(hit.from)] && sight[index(hit.to)]) {
+      this.ctx.fillStyle = hit.hostile ? '#f49970' : '#f8d58e'
+      for (let step = 0; step <= 18; step++) {
+        const fraction = step / 18
+        this.ctx.fillRect(Math.round(from.x + (to.x - from.x) * fraction), Math.round(from.y + (to.y - from.y) * fraction), scale, scale)
+      }
+      this.ctx.fillRect(Math.round(from.x - scale * 2), Math.round(from.y - scale * 2), scale * 4, scale * 4)
+    }
+    if (hit.damage && sight[index(hit.to)] && elapsed < 260) {
+      const tick = Math.floor(elapsed / 65)
+      const drift = (tick % 2 ? 2 : -2) * scale
+      this.ctx.fillStyle = tick % 2 ? '#b0604aac' : '#e6a08d9c'
+      this.ctx.fillRect(Math.round(to.x - 4 * scale + drift), Math.round(to.y - 4 * scale), 8 * scale, 2 * scale)
+      this.ctx.fillRect(Math.round(to.x + 3 * scale - drift), Math.round(to.y + 2 * scale), 2 * scale, 3 * scale)
+    }
+  }
+
   private place(sprite: HTMLCanvasElement, cell: Point) {
     this.ctx.drawImage(sprite, cell.x * this.tile, cell.y * this.tile, this.tile, this.tile)
   }
@@ -160,6 +220,7 @@ export class FieldRenderer {
     if (this.expedition !== state) {
       this.expedition = state
       this.beats.clear()
+      this.flashes.clear()
       this.changed()
     }
     const youngest = state.sounds.filter(sound => sound.turn === state.turn)
@@ -168,8 +229,13 @@ export class FieldRenderer {
       if (!this.beats.has(sound.id)) this.beats.set(sound.id, time)
       if (time - this.beats.get(sound.id)! <= 950) rings = true
     }
-    const key = `${member?.survivorId}:${target?.x}:${target?.y}:${rings}`
-    if (!this.dirty && this.visualKey === key && !rings) return
+    let action = false
+    for (const hit of state.impacts) {
+      if (!this.flashes.has(hit.id)) this.flashes.set(hit.id, hit.turn === state.turn ? time : time - 600)
+      if (time - this.flashes.get(hit.id)! < 300) action = true
+    }
+    const key = `${member?.survivorId}:${target?.x}:${target?.y}:${rings}:${action}`
+    if (!this.dirty && this.visualKey === key && !rings && !action) return
     this.dirty = false
     this.visualKey = key
     const sight = this.seen ??= visibility(state)
@@ -197,6 +263,14 @@ export class FieldRenderer {
       this.place(this.prop(cache.kind, cache.searched), cache)
       if (!sight[i]) this.fill(cache, '#151b18ba')
     }
+    for (const spot of state.hotspots) {
+      if (!state.memory[index(spot)]) continue
+      this.place(this.hotspot(), spot)
+      if (!sight[index(spot)]) this.fill(spot, '#151a15ae')
+    }
+    for (const hit of state.impacts) {
+      if (hit.damage > 0 && state.memory[index(hit.to)]) this.place(this.stain(hit.id % 3), hit.to)
+    }
     for (const sound of youngest) {
       const elapsed = time - (this.beats.get(sound.id) ?? time)
       if (elapsed > 950) continue
@@ -207,7 +281,22 @@ export class FieldRenderer {
       }
     }
     if (target && inField(target)) this.fill(target, '#dfc47e42')
-    for (const [i, unit] of state.party.entries()) this.place(this.unit(unit.facing, i, !!member && samePoint(member, unit)), unit)
+    for (const enemy of state.hostiles) {
+      if (!sight[index(enemy)]) continue
+      this.place(this.enemy(enemy.kind, enemy.health <= 0, enemy.alert !== null), enemy)
+    }
+    for (const [i, unit] of state.party.entries()) {
+      if (unit.health <= 0) {
+        if (sight[index(unit)]) this.place(this.enemy('scavenger', true, false), unit)
+        continue
+      }
+      this.place(this.unit(unit.facing, i, !!member && samePoint(member, unit)), unit)
+    }
+    for (const hit of state.impacts) {
+      const elapsed = time - (this.flashes.get(hit.id) ?? time)
+      if (elapsed < 300) this.drawImpact(hit, sight, elapsed)
+    }
+    for (const id of this.flashes.keys()) if (!state.impacts.some(hit => hit.id === id)) this.flashes.delete(id)
     for (const id of this.beats.keys()) if (!state.sounds.some(sound => sound.id === id)) this.beats.delete(id)
   }
 }

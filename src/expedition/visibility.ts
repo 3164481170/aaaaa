@@ -27,10 +27,11 @@ export function hasLine(state: Expedition, from: Point, to: Point): boolean {
 function reach(state: Expedition, member: FieldMember, cell: Point): 0 | 1 | 2 {
   const x = cell.x - member.x, y = cell.y - member.y
   const square = x * x + y * y
-  const range = state.weather === 'fallout' ? 4 : 5
+  const range = state.weather === 'acidRain' ? 3 : state.weather === 'fallout' ? 4 : 5
+  const beamRange = state.weather === 'acidRain' ? 6 : 9
   const facing = facingVector[member.facing]
   const dot = x * facing.x + y * facing.y
-  const beam = member.lightOn && square <= 81 && (square === 0 || dot > 0 && dot * dot >= square * .52)
+  const beam = member.lightOn && square <= beamRange * beamRange && (square === 0 || dot > 0 && dot * dot >= square * .52)
   if ((!beam && square > range * range) || !hasLine(state, member, cell)) return 0
   return beam ? 2 : 1
 }
@@ -38,6 +39,7 @@ function reach(state: Expedition, member: FieldMember, cell: Point): 0 | 1 | 2 {
 export function visibility(state: Expedition): Uint8Array {
   const visible = new Uint8Array(fieldArea)
   for (const member of state.party) {
+    if (member.health <= 0) continue
     for (let y = member.y - 9; y <= member.y + 9; y++) {
       for (let x = member.x - 9; x <= member.x + 9; x++) {
         const cell = { x, y }

@@ -56,7 +56,9 @@ export function mass(member: FieldMember): number {
   let base = 7 + (member.loadout.secure - 2) * 3
   if (member.loadout.light) base += fieldItems.flashlight.mass
   if (member.loadout.crowbar) base += fieldItems.crowbar.mass
-  if (member.loadout.weapon !== 'none') base += fieldItems[member.loadout.weapon].mass
+  if (member.loadout.weapon !== 'none') {
+    base += fieldItems[member.loadout.weapon].mass + fieldItems[ammoFor(member.loadout.weapon)!].mass * member.loaded
+  }
   return member.bag.reduce((n, item) => n + fieldItems[item.item].mass * item.amount, base)
 }
 
@@ -67,6 +69,7 @@ export function encumbrance(member: FieldMember): 0 | 1 | 2 {
 export const loadNames = ['轻装', '负荷', '超重'] as const
 
 export function apLimit(member: FieldMember): number {
+  if (member.health <= 0) return 0
   return Math.max(2, 6 - encumbrance(member) - (member.stamina < 45 ? 1 : 0) -
     (member.injuries.some(tag => tag === 'fracture' || tag === 'radiationSickness' || tag === 'bleeding') ? 1 : 0))
 }

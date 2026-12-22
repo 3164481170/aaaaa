@@ -122,18 +122,20 @@ export function forecastGrid(state: Readonly<GameState>, geology: Geology, expos
     const spec = rooms[room.blueprint]
     const power = (spec.dailyUse.power ?? 0) + (room.level === 2 && spec.dailyUse.power ? 1 : 0)
     const water = spec.dailyUse.water ?? 0
+    const food = spec.dailyUse.food ?? 0
     requested += power
-    if ((power > 0 && (blackout || remaining < power)) || inventory.water < water) {
+    if ((power > 0 && (blackout || remaining < power)) || inventory.water < water || inventory.food < food) {
       offline.push(spec.name)
       continue
     }
     delivered += power
     remaining -= power
     inventory.water -= water
+    inventory.food -= food
     active.add(room)
     const factor = (labor[cellKey(room.x, room.depth)] ?? 1) * outputMultiplier(room, active) * (room.level === 2 ? 1.5 : 1) *
       (room.blueprint === 'mushroom' && dampSite(room, geology) ? 2 : 1)
-    for (const key of ['water', 'food', 'materials', 'scrap'] as const) {
+    for (const key of ['water', 'food', 'materials', 'scrap', 'antibiotics'] as const) {
       const base = spec.dailyOutput[key] ?? 0
       const aquifer = room.blueprint === 'cistern' && geology.rock(room.x, room.depth).feature === 'aquifer' ? 1.3 : 1
       const correction = key === 'water' ? weather.waterOutputMultiplier * aquifer : 1

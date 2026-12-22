@@ -98,6 +98,9 @@ app.innerHTML = `
           ).join('')}</dl>
         </section>
         ${incomingReport}
+        <details id="fallen-archive" class="panel signal-report" hidden>
+          <summary>阵亡与遗物档案</summary><div id="fallen-list" class="signal-copy"></div>
+        </details>
         <section class="panel log-panel">
           <div class="panel-head"><h2>值班日志</h2><span>最近记录</span></div>
           <ol id="logs" aria-label="最近值班日志"></ol>
@@ -129,7 +132,9 @@ const incidents = new EventPanel(store)
 let incoming: GameState['events']['current'] = null
 const bunker = [app.querySelector<HTMLElement>('.masthead')!, app.querySelector<HTMLElement>('main')!]
 const surface = new ExpeditionPanel(store, visible => {
+  const returning = visible && bunker[0]!.hidden
   for (const element of bunker) element.hidden = !visible
+  if (returning) view.home(true)
   incidents.update(visible ? incoming : null)
 })
 const construction = new ConstructionPanel(app, store, view)
@@ -180,6 +185,13 @@ function renderSnapshot(state: Readonly<GameState>) {
     const cell = document.createElement('span')
     cell.textContent = rooms[room.blueprint].name
     return cell
+  }))
+
+  byId('fallen-archive').hidden = state.fallen.length === 0
+  byId('fallen-list').replaceChildren(...state.fallen.map(entry => {
+    const row = document.createElement('p')
+    row.textContent = `第 ${entry.day} 日 · ${entry.name} · ${entry.recovered}`
+    return row
   }))
 
   logs.replaceChildren(...state.logs.map(log => {

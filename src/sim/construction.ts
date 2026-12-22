@@ -60,7 +60,10 @@ export function spend(inventory: Inventory, cost: ResourceAmounts) {
   for (const id of resourceIds) inventory[id] -= cost[id] ?? 0
 }
 
+export const productionLock = '缺少已回收的工业蓝图。'
+
 export function inspectPlacement(state: Readonly<GameState>, room: Facility) {
+  if (rooms[room.blueprint].requiresProduction && !state.productionUnlocked) return productionLock
   return placementIssue(state.excavation, state.rooms, room)
     ?? (shortages(state.inventory, rooms[room.blueprint].buildCost).length ? '建造物资不足。' : undefined)
 }
