@@ -1,4 +1,4 @@
-import type { BasicResource, ResourceAmounts } from './resources'
+import type { ResourceAmounts } from './resources'
 
 export type RoomId = 'quarters' | 'generator' | 'cistern' | 'pantry' | 'workshop' | 'digester' | 'greenhouse' | 'shieldedStore'
 
@@ -6,18 +6,6 @@ export interface Drop<Id extends string> {
   resource: Id
   quantity: readonly [min: number, max: number]
   probability: number
-}
-
-export interface Stratum {
-  name: string
-  depth: { minInclusive: number; maxExclusive: number }
-  hardness: 1 | 2 | 3 | 4 | 5
-  drops: readonly Drop<BasicResource>[]
-  hiddenRisks: readonly {
-    kind: 'flooding' | 'collapse' | 'radon' | 'asphyxiation'
-    probability: number
-    severity: 1 | 2 | 3
-  }[]
 }
 
 export type AdjacencyRule = {

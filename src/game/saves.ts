@@ -3,10 +3,12 @@ import { initialWorld, events } from '../data/events'
 import { resourceIds } from '../data/resources'
 import { rooms } from '../data/shelter'
 import { weatherCatalog } from '../data/surface'
+import { cellKey, digDuration, digNeighbors, newExcavation, opening, queueCapacity, starterCell, validCell } from '../sim/geology'
+import type { Excavation } from '../types/geology'
 import type { GameState } from '../types/game'
 
 export const storageKey = 'frostline.shelter'
-export const saveVersion = 1
+export const saveVersion = 2
 
 interface SaveData {
   saveVersion: typeof saveVersion
@@ -65,6 +67,34 @@ function isEventState(value: unknown): boolean {
       isRecord(entry) && natural(entry.lastDay) && natural(entry.count))
 }
 
+function isExcavation(value: unknown): value is Excavation {
+  if (!isRecord(value) || !natural(value.seed) || value.seed > 0xffffffff ||
+    !natural(value.deepest) || !isRecord(value.opened) ||
+    !Array.isArray(value.queue) || value.queue.length > queueCapacity ||
+    !finite(value.progressMs) || value.progressMs < 0) return false
+  let deepest = 3
+  for (const [key, kind] of Object.entries(value.opened)) {
+    const [x, depth] = key.split(',').map(Number)
+    if (x === undefined || depth === undefined || !validCell(x, depth) || key !== cellKey(x, depth) ||
+      starterCell(x, depth) || (kind !== 'tunnel' && kind !== 'shaft')) return false
+    deepest = Math.max(deepest, depth)
+  }
+  if (value.deepest !== deepest) return false
+  const map = value as unknown as Excavation
+  const preceding = new Set<string>()
+  for (const job of value.queue) {
+    if (!isRecord(job) || !finite(job.x) || !finite(job.depth) || !validCell(job.x, job.depth) ||
+      (job.kind !== 'tunnel' && job.kind !== 'shaft')) return false
+    const key = cellKey(job.x, job.depth)
+    if (opening(map, job.x, job.depth) || preceding.has(key)) return false
+    if (!digNeighbors(job.x, job.depth, job.kind === 'shaft').some(({ x, depth }) =>
+      opening(map, x, depth) || preceding.has(cellKey(x, depth)))) return false
+    preceding.add(key)
+  }
+  const first = map.queue[0]
+  return first ? value.progressMs < digDuration(first.depth) : value.progressMs === 0
+}
+
 function isGameState(value: unknown): value is GameState {
   if (!isRecord(value)) return false
   const { inventory } = value
@@ -75,7 +105,7 @@ function isGameState(value: unknown): value is GameState {
     isRecord(inventory) && resourceIds.every(id => finite(inventory[id]) && inventory[id] >= 0) &&
     Array.isArray(value.rooms) && value.rooms.every(id => typeof id === 'string' && Object.hasOwn(rooms, id)) &&
     Array.isArray(value.survivors) && value.survivors.every(isSurvivor) &&
-    isEventState(value.events) &&
+    isEventState(value.events) && isExcavation(value.excavation) &&
     Array.isArray(value.logs) && value.logs.length <= maxLogEntries &&
     value.logs.every(entry => isRecord(entry) && natural(entry.day) && typeof entry.message === 'string' &&
       typeof entry.kind === 'string' && ['system', 'daily', 'weather', 'alert'].includes(entry.kind))
@@ -87,13 +117,18 @@ export function readSave(): ReadResult {
     if (raw === null) return { ok: true }
     const data: unknown = JSON.parse(raw)
     if (!isRecord(data)) return { ok: false, message: '存档格式损坏。' }
-    if (data.saveVersion !== saveVersion) return { ok: false, message: '存档版本不兼容。' }
-    if (!isGameState(data.automatic) || (data.manual !== undefined && !isGameState(data.manual))) {
+    if (data.saveVersion !== saveVersion && data.saveVersion !== 1) {
+      return { ok: false, message: '存档版本不兼容。' }
+    }
+    const migrate = (slot: unknown) => data.saveVersion === 1 && isRecord(slot)
+      ? { ...slot, excavation: newExcavation(0x46524f53) } : slot
+    const automatic = migrate(data.automatic)
+    const manual = migrate(data.manual)
+    if (!isGameState(automatic) || (manual !== undefined && !isGameState(manual))) {
       return { ok: false, message: '存档数据校验失败。' }
     }
     return { ok: true, data: {
-      saveVersion, automatic: data.automatic,
-      ...(data.manual === undefined ? {} : { manual: data.manual }),
+      saveVersion, automatic, ...(manual === undefined ? {} : { manual }),
     } }
   } catch (error) {
     return { ok: false, message: error instanceof SyntaxError ? '存档格式损坏。' : '无法访问浏览器本地存储。' }

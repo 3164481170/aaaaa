@@ -1,12 +1,15 @@
 import { dayDurationMs } from '../data/balance'
+import { advanceDig, Geology, planDig } from '../sim/geology'
+import type { Cell, ExcavationKind } from '../types/geology'
 import type { GameState, Speed } from '../types/game'
 import { readSave, writeSave } from './saves'
-import { closeDay, newGame } from './settlement'
+import { closeDay, log, newGame } from './settlement'
 
 type Listener = (state: Readonly<GameState>) => void
 
 export class GameStore {
   private state: GameState
+  private geology: Geology
   private manual: GameState | undefined
   private storageIssue: string | undefined
   private readonly listeners = new Set<Listener>()
@@ -14,6 +17,7 @@ export class GameStore {
   constructor(private readonly notify: (message: string) => void) {
     const saved = readSave()
     this.state = saved.ok && saved.data ? saved.data.automatic : newGame()
+    this.geology = new Geology(this.state.excavation.seed)
     if (saved.ok) {
       this.manual = saved.data?.manual
     } else {
@@ -34,11 +38,31 @@ export class GameStore {
 
   advance(elapsedMs: number) {
     if (!this.state.speed || !Number.isFinite(elapsedMs) || elapsedMs <= 0) return
-    this.state.dayProgressMs += elapsedMs * this.state.speed
-    const crossedMidnight = this.state.dayProgressMs >= dayDurationMs
-    while (this.state.dayProgressMs >= dayDurationMs) closeDay(this.state)
-    if (crossedMidnight) this.autosave()
+    let remaining = elapsedMs * this.state.speed
+    let save = false
+    while (remaining > 0) {
+      const step = Math.min(remaining, dayDurationMs - this.state.dayProgressMs)
+      this.state.dayProgressMs += step
+      remaining -= step
+      const completed = advanceDig(this.state.excavation, this.geology, this.state.inventory, step,
+        message => log(this.state, 'alert', message))
+      if (completed && !this.state.excavation.queue.length) save = true
+      if (this.state.dayProgressMs >= dayDurationMs) {
+        closeDay(this.state)
+        save = true
+      }
+    }
+    if (save) this.autosave()
     this.publish()
+  }
+
+  excavate(start: Cell, end: Cell, kind: ExcavationKind): number {
+    const jobs = planDig(this.state.excavation, start, end, kind)
+    if (jobs) {
+      this.autosave()
+      this.publish()
+    }
+    return jobs
   }
 
   setSpeed(speed: Speed) {
@@ -81,6 +105,7 @@ export class GameStore {
     const restored = structuredClone(this.manual)
     if (this.persist(restored)) {
       this.state = restored
+      this.geology = new Geology(restored.excavation.seed)
       this.publish()
       this.notify('已读取手动存档。')
     }
@@ -90,6 +115,7 @@ export class GameStore {
     const fresh = newGame()
     const saved = this.persist(fresh)
     this.state = fresh
+    this.geology = new Geology(fresh.excavation.seed)
     if (saved) this.storageIssue = undefined
     this.publish()
     this.notify(saved ? '已建立新档。' : '已建立临时新档。')

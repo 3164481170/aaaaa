@@ -53,10 +53,26 @@ app.innerHTML = `
             </div>
           </div>
         </div>
+        <div class="map-controls">
+          <div class="map-tools" role="group" aria-label="剖面工具">
+            <button type="button" data-mode="pan" aria-pressed="false">平移</button>
+            <button type="button" data-mode="tunnel" aria-pressed="true">挖掘</button>
+            <button type="button" data-mode="shaft" aria-pressed="false">竖井</button>
+          </div>
+          <div class="map-tools" role="group" aria-label="镜头控制">
+            <button type="button" id="zoom-out" aria-label="缩小">−</button>
+            <button type="button" id="zoom-in" aria-label="放大">+</button>
+            <button type="button" id="surface">回地面</button>
+          </div>
+        </div>
         <div class="viewport">
-          <div class="view-label"><span class="signal" aria-hidden="true"></span> 避难所剖面 <span class="view-station">/ 07</span></div>
-          <canvas id="section" role="img" aria-label="07 号站像素剖面。地表入口下方依次设有机电间、净水站、生活舱与储藏间。"></canvas>
-          <div class="view-footer"><span>地表入口 / 地下设施</span><span>剖面监视</span></div>
+          <div class="view-label"><span class="signal" aria-hidden="true"></span> 地质剖面 <span class="view-station">/ 07</span></div>
+          <canvas id="section" tabindex="0" role="region" data-mode="tunnel" aria-label="避难所地质剖面" aria-describedby="map-help"></canvas>
+          <div class="view-footer"><span id="job-status"></span></div>
+        </div>
+        <div class="map-readout">
+          <strong id="survey"></strong>
+          <p id="map-help">点击邻接岩块或拖动框选 · 中键或右键拖动平移 · 滚轮缩放 · Home 回地面</p>
         </div>
         <div class="room-list" id="rooms" aria-label="已登记设施"></div>
       </section>
@@ -93,7 +109,26 @@ function byId<T extends HTMLElement = HTMLElement>(id: string): T {
 
 const notice = byId('notice')
 const store = new GameStore(message => { notice.textContent = message })
-const view = new SectionView(byId<HTMLCanvasElement>('section'))
+const view = new SectionView(byId<HTMLCanvasElement>('section'), byId('survey'), byId('job-status'),
+  (start, end, kind) => store.excavate(start, end, kind), message => { notice.textContent = message })
+const modeButtons = [...app.querySelectorAll<HTMLButtonElement>('button[data-mode]')]
+for (const button of modeButtons) {
+  button.addEventListener('click', () => {
+    const mode = button.dataset.mode
+    if (mode !== 'pan' && mode !== 'tunnel' && mode !== 'shaft') return
+    for (const option of modeButtons) option.setAttribute('aria-pressed', String(option === button))
+    view.setMode(mode)
+  })
+}
+byId('surface').addEventListener('click', () => view.home())
+byId('zoom-in').addEventListener('click', () => view.changeZoom(1))
+byId('zoom-out').addEventListener('click', () => view.changeZoom(-1))
+document.addEventListener('keydown', event => {
+  if (event.key === 'Home' && !event.defaultPrevented && !resetDialog.open) {
+    event.preventDefault()
+    view.home()
+  }
+})
 const day = byId('day')
 const time = byId('clock-time')
 const progress = byId<HTMLProgressElement>('progress')
@@ -106,6 +141,7 @@ const logs = byId('logs')
 const buttons = [...app.querySelectorAll<HTMLButtonElement>('[data-speed]')]
 const values = resourceIds.map(id => [id, app.querySelector<HTMLElement>(`[data-resource="${id}"]`)!] as const)
 let currentWeather: GameState['weather'] = 'overcast'
+let running = true
 let lastDay = 0
 let lastLog: GameState['logs'][number] | undefined
 
@@ -117,11 +153,6 @@ function renderSnapshot(state: Readonly<GameState>) {
   const forecast = weatherCatalog[state.weather]
   weather.textContent = forecast.name
   conditions.textContent = `${forecast.temperature} ℃　/　${forecast.radiation.toFixed(1)} μSv/h`
-  for (const [id, element] of values) {
-    element.textContent = amount.format(state.inventory[id])
-    element.classList.toggle('depleted', state.inventory[id] === 0)
-  }
-
   roomList.replaceChildren(...state.rooms.map(id => {
     const cell = document.createElement('span')
     cell.textContent = rooms[id].name
@@ -160,6 +191,15 @@ function renderSnapshot(state: Readonly<GameState>) {
 }
 
 store.subscribe(state => {
+  view.setMap(state.excavation)
+  running = state.speed !== 0
+  for (const [id, element] of values) {
+    const value = amount.format(state.inventory[id])
+    if (element.textContent !== value) {
+      element.textContent = value
+      element.classList.toggle('depleted', state.inventory[id] === 0)
+    }
+  }
   if (lastDay !== state.day || lastLog !== state.logs[0]) renderSnapshot(state)
   const minutes = Math.floor(state.dayProgressMs / dayDurationMs * 1440)
   const clockText = `${pad(Math.floor(minutes / 60))}:${pad(minutes % 60)}`
@@ -196,7 +236,7 @@ window.setInterval(() => store.autosave(), 5000)
 function frame(now: number) {
   if (!document.hidden && !resetDialog.open) store.advance(now - previous)
   previous = now
-  view.draw(now, currentWeather)
+  view.draw(now, currentWeather, running && !resetDialog.open)
   requestAnimationFrame(frame)
 }
 requestAnimationFrame(frame)

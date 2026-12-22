@@ -145,3 +145,27 @@ dialog form { justify-content: flex-end; }
   .viewport { min-height: 245px; }
   .sidebar { grid-template-columns: 1fr; }
 }
+
+.map-controls {
+  display: flex; align-items: center; justify-content: space-between;
+  flex-wrap: wrap; gap: 8px; padding: 8px 12px;
+  border-bottom: 1px solid var(--border); background: #24261e;
+}
+.map-tools { display: flex; flex-wrap: wrap; gap: 5px; }
+.map-tools button { min-height: 30px; padding: 4px 10px; }
+.map-tools button[aria-pressed=true] {
+  color: #ffe0a4; background: #59492e; border-color: #a98a54;
+}
+.viewport { min-height: clamp(350px, 55vh, 800px); }
+.viewport canvas { touch-action: none; cursor: crosshair; }
+.viewport canvas[data-mode=pan] { cursor: grab; }
+.viewport canvas[data-mode=pan]:active { cursor: grabbing; }
+.viewport canvas:focus-visible { outline: 2px solid var(--amber); outline-offset: -2px; }
+.view-footer { justify-content: flex-end; }
+#job-status { border: 1px solid #77735b; background: #1b1e17ed; padding: 5px 8px; color: #e3d4b5; }
+.map-readout { display: grid; gap: 4px; padding: 9px 13px; border-top: 1px solid var(--border); }
+.map-readout strong { color: #d7c7a0; font-size: 12px; font-weight: 600; }
+.map-readout p { color: var(--muted); font-size: 11px; line-height: 1.5; }
+
+@media (max-width: 780px) { .viewport { min-height: 410px; } }
+@media (max-width: 520px) { .viewport { min-height: 340px; } }

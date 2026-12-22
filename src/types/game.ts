@@ -1,4 +1,5 @@
 import type { EventState } from './events'
+import type { Excavation } from './geology'
 import type { Inventory } from './resources'
 import type { RoomId, Survivor } from './shelter'
 import type { WeatherId } from './surface'
@@ -18,6 +19,7 @@ export interface GameState {
   speed: Speed
   weather: WeatherId
   inventory: Inventory
+  excavation: Excavation
   rooms: RoomId[]
   survivors: Survivor[]
   events: EventState

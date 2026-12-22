@@ -3,6 +3,7 @@ import { initialWorld } from '../data/events'
 import { initialInventory, resourceIds, resources } from '../data/resources'
 import { rooms, starterRooms, starterSurvivors } from '../data/shelter'
 import { weatherCatalog } from '../data/surface'
+import { newExcavation } from '../sim/geology'
 import type { GameState, LogKind } from '../types/game'
 import type { ResourceAmounts } from '../types/resources'
 import type { WeatherId } from '../types/surface'
@@ -11,6 +12,7 @@ export function newGame(): GameState {
   return {
     day: 1, dayProgressMs: 0, speed: 1, weather: 'overcast',
     inventory: { ...initialInventory },
+    excavation: newExcavation(),
     rooms: [...starterRooms],
     survivors: structuredClone([...starterSurvivors]),
     events: { world: { ...initialWorld }, flags: {}, pendingFlags: [], history: {} },
@@ -18,7 +20,7 @@ export function newGame(): GameState {
   }
 }
 
-function log(state: GameState, kind: LogKind, message: string) {
+export function log(state: GameState, kind: LogKind, message: string) {
   state.logs.unshift({ day: state.day, kind, message })
   state.logs.length = Math.min(state.logs.length, maxLogEntries)
 }

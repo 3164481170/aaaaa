@@ -1,19 +1,4 @@
-import type { RoomBlueprint, RoomId, Stratum, Survivor } from '../types/shelter'
-
-export const strata: readonly Stratum[] = [
-  { name: '回填土', depth: { minInclusive: 0, maxExclusive: 4 }, hardness: 1,
-    drops: [{ resource: 'scrap', quantity: [1, 4], probability: 0.6 }],
-    hiddenRisks: [{ kind: 'collapse', probability: 0.12, severity: 2 }] },
-  { name: '风化页岩', depth: { minInclusive: 4, maxExclusive: 15 }, hardness: 2,
-    drops: [{ resource: 'materials', quantity: [1, 3], probability: 0.7 }],
-    hiddenRisks: [{ kind: 'flooding', probability: 0.15, severity: 2 }] },
-  { name: '石灰岩', depth: { minInclusive: 15, maxExclusive: 32 }, hardness: 3,
-    drops: [{ resource: 'materials', quantity: [2, 5], probability: 0.8 }],
-    hiddenRisks: [{ kind: 'asphyxiation', probability: 0.12, severity: 3 }] },
-  { name: '花岗岩', depth: { minInclusive: 32, maxExclusive: 64 }, hardness: 5,
-    drops: [{ resource: 'materials', quantity: [2, 6], probability: 0.7 }],
-    hiddenRisks: [{ kind: 'radon', probability: 0.17, severity: 3 }] },
-]
+import type { RoomBlueprint, RoomId, Survivor } from '../types/shelter'
 
 export const rooms: Record<RoomId, RoomBlueprint> = {
   quarters: { name: '生活舱', size: { width: 5, height: 3 }, buildCost: { materials: 10 },
