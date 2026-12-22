@@ -1,3 +1,5 @@
+import { foremanAge, policyIds } from '../data/industry'
+import { newIndustry } from '../sim/industry'
 import { newOperations } from '../sim/operations'
 import { missions, raiderNames } from '../data/operations'
 import { initialArmory } from '../data/expedition'
@@ -12,7 +14,7 @@ import type { EventId } from '../types/events'
 import { initialInventory, resourceIds } from '../data/resources'
 import { initialUtilities, rooms, starterRooms } from '../data/shelter'
 import { surfaceZones, weatherCatalog } from '../data/surface'
-import { cellKey, digDuration, digNeighbors, newExcavation, opening, queueCapacity, starterCell, validCell } from '../sim/geology'
+import { cellKey, digDuration, digNeighbors, newExcavation, opening, queueCapacity, ruinAt, starterCell, validCell } from '../sim/geology'
 import type { Excavation } from '../types/geology'
 import { footprint, roomGeometry } from '../sim/construction'
 import { batteryCapacity } from '../sim/utilities'
@@ -20,7 +22,7 @@ import type { Facility, RoomId } from '../types/shelter'
 import type { GameState } from '../types/game'
 
 export const storageKey = 'frostline.shelter'
-export const saveVersion = 8
+export const saveVersion = 9
 
 interface SaveData {
   saveVersion: typeof saveVersion
@@ -202,6 +204,42 @@ function isOperations(value: unknown, day: number, placed: Facility[], roster: R
       Array.isArray(gate.raid.notes) && gate.raid.notes.length <= 5 && gate.raid.notes.every(nonempty))
 }
 
+function isIndustry(value: unknown, map: Excavation, roster: readonly { id: string; age: number }[], day: number) {
+  if (!isRecord(value) || !natural(value.era) || value.era > 3 || !natural(value.lastIntake) ||
+      value.lastIntake > day || !natural(value.recruits) || !isRecord(value.ruins) ||
+      !Array.isArray(value.sectors) || !Array.isArray(value.cargo)) return false
+  let last = -1
+  const foremen = new Set<string>()
+  for (const sector of value.sectors) {
+    if (!isRecord(sector) || !natural(sector.from) || !natural(sector.to) || sector.from <= last ||
+        sector.to > map.deepest || sector.to - sector.from < 4 || sector.to - sector.from > 9 ||
+        !policyIds.some(policy => policy === sector.policy)) return false
+    last = sector.to
+    if (sector.foreman === null) continue
+    if (!nonempty(sector.foreman) || foremen.has(sector.foreman) ||
+        !roster.some(person => person.id === sector.foreman && person.age >= foremanAge)) return false
+    foremen.add(sector.foreman)
+  }
+  const loads = new Set<string>()
+  for (const load of value.cargo) {
+    if (!isRecord(load) || !finite(load.x) || !natural(load.depth) || load.depth < 16 ||
+        !validCell(load.x, load.depth) || !opening(map, load.x, load.depth) ||
+        !natural(load.materials) || !natural(load.scrap) || load.materials + load.scrap <= 0 ||
+        !nonnegative(load.ascent) || load.ascent > load.depth || !nonnegative(load.cart) || load.cart > Math.abs(load.x)) return false
+    const key = cellKey(load.x, load.depth)
+    if (loads.has(key)) return false
+    loads.add(key)
+  }
+  return Object.entries(value.ruins).every(([key, status]) => {
+    const depth = Number(key)
+    if (!natural(depth) || String(depth) !== key || depth > map.deepest) return false
+    const site = ruinAt(map.seed, depth)
+    if (!site || status !== 'found' && status !== 'reused') return false
+    const opened = Array.from({ length: site.right - site.left + 1 }, (_, index) => opening(map, site.left + index, depth))
+    return status === 'found' ? opened.some(Boolean) : opened.every(Boolean)
+  })
+}
+
 function isGameState(value: unknown): value is GameState {
   if (!isRecord(value)) return false
   const { inventory, excavation, utilities, day } = value
@@ -229,6 +267,7 @@ function isGameState(value: unknown): value is GameState {
     isOperations(value.operations, day, placed, new Set(roster.map(person => person.id))) &&
     validExpedition(value.expedition, new Set(roster.map(person => person.id))) &&
     isEventState(value.events, day, value.speed) &&
+    isIndustry(value.industry, excavation, roster, day) &&
     Array.isArray(value.logs) && value.logs.length <= maxLogEntries &&
     value.logs.every(entry => isRecord(entry) && natural(entry.day) && typeof entry.message === 'string' &&
       typeof entry.kind === 'string' && ['system', 'daily', 'weather', 'alert'].includes(entry.kind))
@@ -240,11 +279,22 @@ export function readSave(): ReadResult {
     if (raw === null) return { ok: true }
     const data: unknown = JSON.parse(raw)
     if (!isRecord(data)) return { ok: false, message: '存档格式损坏。' }
-    if (![1, 2, 3, 4, 5, 6, 7, saveVersion].some(version => data.saveVersion === version)) {
+    if (![1, 2, 3, 4, 5, 6, 7, 8, saveVersion].some(version => data.saveVersion === version)) {
       return { ok: false, message: '存档版本不兼容。' }
     }
     const migrate = (slot: unknown) => {
       if (data.saveVersion === saveVersion || !isRecord(slot) || !Array.isArray(slot.rooms)) return slot
+      const industry = newIndustry()
+      const oldMap = slot.excavation
+      if (isExcavation(oldMap)) {
+        for (const key of Object.keys(oldMap.opened)) {
+          const [x, depth] = key.split(',').map(Number)
+          if (x === undefined || depth === undefined) continue
+          const site = ruinAt(oldMap.seed, depth)
+          if (site && x >= site.left && x <= site.right) industry.ruins[depth] = 'found'
+        }
+      }
+      if (data.saveVersion === 8) return { ...slot, industry }
       const operations = newOperations()
       const door = slot.rooms.find(room => isRecord(room) && room.blueprint === 'blastDoor' && room.x === 0 && room.depth === 0)
       operations.gate.durability = isRecord(door) && door.level === 2 ? 112
@@ -253,9 +303,9 @@ export function readSave(): ReadResult {
         const expedition = isRecord(slot.expedition) ? { ...slot.expedition,
           playerShots: Array.isArray(slot.expedition.impacts)
             ? slot.expedition.impacts.filter(hit => isRecord(hit) && hit.kind === 'shot' && hit.hostile === false).length : 0 } : slot.expedition
-        return { ...slot, operations, expedition }
+        return { ...slot, operations, industry, expedition }
       }
-      const production = { operations, productionUnlocked: isRecord(slot.inventory) && nonnegative(slot.inventory.blueprints) &&
+      const production = { industry, operations, productionUnlocked: isRecord(slot.inventory) && nonnegative(slot.inventory.blueprints) &&
         slot.inventory.blueprints > 0 || slot.rooms.some(room => isRecord(room) && room.blueprint === 'greenhouse' && room.level === 2),
         fallen: [] }
       if (data.saveVersion === 6) {

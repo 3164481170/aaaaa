@@ -2,9 +2,11 @@ import { dayDurationMs, rationPerPerson } from '../data/balance'
 import { injuries, mentalStates, professions, workStations } from '../data/survivors'
 import type { GameState, LogKind } from '../types/game'
 import type { Cell, DigJob, Excavation } from '../types/geology'
-import type { Facility, Injury, MentalState, Relationship, Survivor } from '../types/shelter'
+import type { Facility, Injury, MentalState, Relationship, Shift, Survivor } from '../types/shelter'
 import { shortages, spend } from './construction'
 import { cellKey, digNeighbors, opening } from './geology'
+import { dispatchSectors, travelTime } from './industry'
+import type { Posting } from './industry'
 import type { GridForecast } from './utilities'
 
 export const crewPulse = 120
@@ -109,12 +111,12 @@ function bond(a: Survivor, b: Survivor, affinity: number, friction: number, care
   }
 }
 
-function dutyChanges(person: Survivor, dayFraction: number) {
+function dutyChanges(shift: Shift, dayFraction: number) {
   const meal = (dayFraction >= 5 / 24 && dayFraction < 7 / 24) ||
     (dayFraction >= 17 / 24 && dayFraction < 20 / 24)
   const day = dayFraction >= 6 / 24 && dayFraction < 18 / 24
   const overtime = dayFraction >= 4 / 24 && dayFraction < 23 / 24
-  const work = person.shift === 'day' ? day : person.shift === 'night' ? !day : overtime
+  const work = shift === 'day' ? day : shift === 'night' ? !day : overtime
   return { meal, work }
 }
 
@@ -145,32 +147,60 @@ function mentalState(person: Survivor, onDuty: boolean): MentalState {
 export class CrewSimulation {
   private readonly walkers = new Map<string, Walker>()
   private revision = 0
+  private readonly routes = new Map<string, Cell[] | undefined>()
+  private postings = new Map<string, Posting>()
+  private coveredPosts = new Map<Facility, string>()
+  private nextDispatch = 0
 
-  topologyChanged() { this.revision++ }
+  topologyChanged() {
+    this.revision++
+    this.routes.clear()
+    this.nextDispatch = 0
+  }
 
-  reset() { this.walkers.clear(); this.topologyChanged() }
+  scheduleChanged() { this.nextDispatch = 0 }
+
+  get sectorPostings(): ReadonlyMap<string, Posting> { return this.postings }
+
+  reset() { this.walkers.clear(); this.postings.clear(); this.coveredPosts.clear(); this.topologyChanged() }
 
   private assignDuty(state: GameState, person: Survivor, grid: GridForecast, dig?: DigJob): Duty {
     if (person.faintMs > 0) return { activity: 'fainted', goals: [person.position] }
-    const { meal, work } = dutyChanges(person, state.dayProgressMs / dayDurationMs)
+    const posting = this.postings.get(person.id)
+    const { meal, work } = dutyChanges(posting?.shift ?? person.shift, state.dayProgressMs / dayDurationMs)
     const injury = (['bleeding', 'radiationSickness', 'lungInfection', 'fracture', 'infection', 'frostbite', 'trauma'] as const)
       .find(tag => person.injuries.includes(tag) && !shortages(state.inventory, injuries[tag].cost).length)
-    const clinic = state.rooms.find(room => room.blueprint === 'infirmary' && grid.active.has(room))
+    const anchor = person.assignment ?? posting?.room ?? person.position
+    const nearest = (id: Facility['blueprint'], powered = false) => {
+      let distance = Infinity
+      let best: Facility | undefined
+      for (const room of state.rooms) {
+        if (room.blueprint !== id || powered && !grid.active.has(room)) continue
+        const range = Math.abs(room.depth - anchor.depth) * 3 + Math.abs(room.x - anchor.x)
+        if (range >= distance) continue
+        best = room
+        distance = range
+      }
+      return best
+    }
+    const clinic = injury ? nearest('infirmary', true) : undefined
     if (injury && clinic) {
       return { activity: 'care', goals: [clinic], room: clinic, injury }
     }
     const needsFood = person.foodDay !== state.day && state.inventory.food >= rationPerPerson.food
     const needsWater = person.waterDay !== state.day && state.inventory.water >= rationPerPerson.water
     if ((needsFood || needsWater) && (meal || person.vitals.satiety <= 26 || person.vitals.hydration <= 27)) {
-      const pantry = state.rooms.find(room => room.blueprint === 'pantry')
+      const pantry = nearest('pantry')
       return { activity: 'meal', goals: [pantry ?? rationPoint], room: pantry }
     }
     if (!work) {
-      const bed = state.rooms.find(room => room.blueprint === 'quarters')
+      const bed = nearest('quarters')
       return { activity: 'rest', goals: [bed ?? rally], room: bed }
     }
-    const assigned = workRoom(state.rooms, person.assignment)
-    if (assigned) return { activity: 'work', goals: [assigned], room: assigned }
+    const assigned = posting?.room ?? workRoom(state.rooms, person.assignment)
+    if (assigned && (!this.coveredPosts.has(assigned) || this.coveredPosts.get(assigned) === person.id)) {
+      return { activity: 'work', goals: [assigned], room: assigned }
+    }
     if (dig) {
       const goals = digNeighbors(dig.x, dig.depth, dig.kind === 'shaft')
         .filter(cell => opening(state.excavation, cell.x, cell.depth))
@@ -182,7 +212,7 @@ export class CrewSimulation {
       : { activity: 'reserve', goals: [rally] }
   }
 
-  private locate(state: GameState, person: Survivor, duty: Duty, ms: number): Walker {
+  private locate(state: GameState, person: Survivor, duty: Duty, grid: GridForecast, ms: number): Walker {
     let walker = this.walkers.get(person.id)
     if (!walker) {
       walker = { survivor: person, duty, routeKey: '', route: [], index: 0, motionMs: 0, stepMs: 1, atWork: false, availableMs: 0 }
@@ -191,7 +221,15 @@ export class CrewSimulation {
     const routeKey = `${this.revision}:${duty.goals.map(key).join(';')}`
     if (walker.routeKey !== routeKey) {
       walker.routeKey = routeKey
-      walker.route = findRoute(state.excavation, state.rooms, person.position, duty.goals)
+      const cacheKey = `${key(person.position)}>${routeKey}`
+      if (!this.routes.has(cacheKey)) {
+        if (this.routes.size >= 256) {
+          const oldest = this.routes.keys().next().value
+          if (oldest !== undefined) this.routes.delete(oldest)
+        }
+        this.routes.set(cacheKey, findRoute(state.excavation, state.rooms, person.position, duty.goals))
+      }
+      walker.route = this.routes.get(cacheKey)
       walker.motionMs = 0
       walker.index = 0
     }
@@ -199,7 +237,11 @@ export class CrewSimulation {
     let travel = ms
     let next = walker.route?.[walker.index]
     while (next && travel > 0) {
-      walker.stepMs = (next.depth === person.position.depth ? 220 : 310) * (person.injuries.includes('fracture') ? 1.5 : 1)
+      const interval = travelTime(grid.transport, person.position, next) * (person.injuries.includes('fracture') ? 1.5 : 1)
+      if (interval !== walker.stepMs) {
+        walker.motionMs *= interval / walker.stepMs
+        walker.stepMs = interval
+      }
       const step = Math.min(travel, walker.stepMs - walker.motionMs)
       travel -= step
       walker.motionMs += step
@@ -235,8 +277,30 @@ export class CrewSimulation {
   tick(state: GameState, grid: GridForecast, ms: number, report: Report): number {
     const dayPart = ms / dayDurationMs
     const absoluteTime = (state.day - 1) * dayDurationMs + state.dayProgressMs
+    if (absoluteTime >= this.nextDispatch) {
+      this.postings = dispatchSectors(state, grid)
+      this.coveredPosts = new Map([...this.postings].map(([id, posting]) => [posting.room, id]))
+      this.nextDispatch = absoluteTime + 480
+    }
     const dig = state.excavation.queue[0]
-    const crew = state.survivors.map(person => this.locate(state, person, this.assignDuty(state, person, grid, dig), ms))
+    const reserves = dig && state.survivors.length >= 15
+      ? new Set(state.survivors.filter(person => !person.assignment && !this.postings.has(person.id) &&
+        !state.operations.gate.guards.includes(person.id) && !person.faintMs &&
+        dutyChanges(person.shift, state.dayProgressMs / dayDurationMs).work)
+        .sort((a, b) => Math.abs(a.position.depth - dig.depth) - Math.abs(b.position.depth - dig.depth)).slice(0, 6))
+      : undefined
+    const crew = state.survivors.map(person =>
+      this.locate(state, person, this.assignDuty(state, person, grid, !reserves || reserves.has(person) ? dig : undefined), grid, ms))
+    const groups = new Map<Facility | 'dig', Walker[]>()
+    for (const walker of crew) {
+      if (!walker.atWork) continue
+      const group = walker.duty.activity === 'dig' ? 'dig'
+        : ['work', 'maintenance'].includes(walker.duty.activity) ? walker.duty.room : undefined
+      if (!group) continue
+      const peers = groups.get(group) ?? []
+      peers.push(walker)
+      groups.set(group, peers)
+    }
     let effort = 0
     for (const walker of crew) {
       const { survivor: person, duty } = walker
@@ -253,7 +317,8 @@ export class CrewSimulation {
           }
         }
       }
-      const strain = state.utilities.carbonMonoxide + state.utilities.heat
+      const deepStrain = person.position.depth >= 31 ? Math.max(0, state.utilities.seepage - 15) * .3 : 0
+      const strain = state.utilities.carbonMonoxide + state.utilities.heat + deepStrain
       const infiltration = person.position.depth <= 2 ? 1.15 : person.position.depth >= 12 ? .85 : 1
       const exposure = state.utilities.dust * infiltration * (person.traits.includes('radiationSensitive') ? .29 : .19)
       vitals.radiation += exposure * dayPart
@@ -311,10 +376,10 @@ export class CrewSimulation {
       } else if (duty.activity === 'dig') {
         effort += stationMs * effective(person) * (person.profession === 'veteran' || person.profession === 'electrician' ? 1.25 : 1)
       } else if (onDuty && duty.room && grid.active.has(duty.room)) {
-        const peers = crew.filter(peer => peer !== walker && peer.atWork && peer.duty.room === duty.room &&
-          (peer.duty.activity === 'work' || peer.duty.activity === 'maintenance'))
+        const peers = groups.get(duty.room) ?? []
         let teamwork = 1
-        for (const peer of peers) {
+        for (const peer of peers.slice(0, 6)) {
+          if (peer === walker) continue
           const relation = getRelationship(person, peer.survivor)
           teamwork *= relationshipName(relation) === '摩擦冷战' ? .65 : 1 + relation.affinity / 500
         }
@@ -323,17 +388,20 @@ export class CrewSimulation {
         work.ms += stationMs
       }
     }
-    for (const [i, a] of crew.entries()) {
-      for (const b of crew.slice(i + 1)) {
-        if (!a.atWork || !b.atWork) continue
-        const sharedWork = a.duty.room && a.duty.room === b.duty.room && a.duty.activity === 'work' && b.duty.activity === 'work'
-        const sharedDig = a.duty.activity === 'dig' && b.duty.activity === 'dig'
-        if (!sharedWork && !sharedDig) continue
-        const scarcity = Math.min(a.survivor.vitals.satiety, b.survivor.vitals.satiety,
-          a.survivor.vitals.hydration, b.survivor.vitals.hydration) < 38
-        const clash = (a.survivor.traits.includes('smoker') && b.survivor.traits.includes('claustrophobic')) ||
-          (b.survivor.traits.includes('smoker') && a.survivor.traits.includes('claustrophobic'))
-        bond(a.survivor, b.survivor, (sharedDig ? 8 : 6) * dayPart, (scarcity ? 20 : clash ? 12 : -5) * dayPart)
+    for (const [site, peers] of groups) {
+      const sharedDig = site === 'dig'
+      // 大班拆成同一作业面的交接小组，避免每一脉冲把全站当作同室。
+      for (let start = 0; start < peers.length; start += 6) {
+        const crew = peers.slice(start, start + 6).filter(walker => sharedDig || walker.duty.activity === 'work')
+        for (const [i, a] of crew.entries()) {
+          for (const b of crew.slice(i + 1)) {
+            const scarcity = Math.min(a.survivor.vitals.satiety, b.survivor.vitals.satiety,
+              a.survivor.vitals.hydration, b.survivor.vitals.hydration) < 38
+            const clash = (a.survivor.traits.includes('smoker') && b.survivor.traits.includes('claustrophobic')) ||
+              (b.survivor.traits.includes('smoker') && a.survivor.traits.includes('claustrophobic'))
+            bond(a.survivor, b.survivor, (sharedDig ? 8 : 6) * dayPart, (scarcity ? 20 : clash ? 12 : -5) * dayPart)
+          }
+        }
       }
     }
     return Math.min(ms * 2.2, effort)
@@ -383,8 +451,23 @@ export function settleRelationships(state: GameState, report: Report) {
   const tight = state.inventory.water < crew.length * rationPerPerson.water ||
     state.inventory.food < crew.length * rationPerPerson.food
   if (tight) {
-    for (const [i, a] of crew.entries()) {
-      for (const b of crew.slice(i + 1)) bond(a, b, 0, 8)
+    if (crew.length <= 12) {
+      for (const [i, a] of crew.entries()) {
+        for (const b of crew.slice(i + 1)) bond(a, b, 0, 8)
+      }
+    } else {
+      const cohorts = new Map<number, Survivor[]>()
+      for (const person of crew) {
+        const level = Math.floor(person.position.depth / 5)
+        const group = cohorts.get(level) ?? []
+        group.push(person)
+        cohorts.set(level, group)
+      }
+      for (const group of cohorts.values()) {
+        for (const [i, a] of group.entries()) {
+          for (const b of group.slice(i + 1, i + 5)) bond(a, b, 0, 8)
+        }
+      }
     }
   }
   const relations = crew.flatMap(person => Object.values(person.relationships).filter(link => link !== undefined))

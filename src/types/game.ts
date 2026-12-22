@@ -1,3 +1,4 @@
+import type { IndustryState } from './industry'
 import type { Operations } from './operations'
 import type { Armory, Expedition } from './expedition'
 import type { EventState } from './events'
@@ -33,5 +34,6 @@ export interface GameState {
   survivors: Survivor[]
   events: EventState
   operations: Operations
+  industry: IndustryState
   logs: LogEntry[]
 }

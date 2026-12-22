@@ -3,6 +3,7 @@ import type { ResourceAmounts } from './resources'
 
 export type RoomId = 'passage' | 'blastDoor' | 'pantry' | 'quarters' | 'generator' | 'battery'
   | 'filter' | 'cistern' | 'greenhouse' | 'mushroom' | 'workshop' | 'infirmary' | 'radio' | 'pharmacy'
+  | 'freightLift' | 'mineRail' | 'industrialPump' | 'drain' | 'ventShaft' | 'geothermal'
 
 export interface Facility extends Cell {
   blueprint: RoomId

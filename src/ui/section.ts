@@ -1,8 +1,10 @@
+import { ruins } from '../data/industry'
+import type { IndustryState } from '../types/industry'
 import type { CrewView } from '../sim/survivors'
 import { featureNames, hardnessNames, riskNames } from '../data/geology'
 import { ExcavationRenderer } from '../render/ExcavationRenderer'
 import type { BuildPreview, FacilityFrame, PixelCamera, Selection } from '../render/ExcavationRenderer'
-import { bandAt, digDuration, Geology, halfWidth, opening, queueCapacity, starterCell, validCell } from '../sim/geology'
+import { bandAt, digDuration, Geology, halfWidth, opening, queueCapacity, ruinAt, starterCell, validCell } from '../sim/geology'
 import type { Cell, Excavation, ExcavationKind } from '../types/geology'
 import type { WeatherId } from '../types/surface'
 
@@ -25,6 +27,7 @@ export class SectionView {
   private readonly renderer: ExcavationRenderer
   private map?: Excavation
   private geology?: Geology
+  private industry?: IndustryState
   private mode: SectionMode = 'tunnel'
   private construction?: SectionConstruction
   private zoom = 2
@@ -92,6 +95,14 @@ export class SectionView {
     this.drag = undefined
     this.renderer.clearEffects()
     this.home(true)
+  }
+
+  setIndustry(industry: IndustryState) { this.industry = industry }
+
+  focusDepth(depth: number, x = 0) {
+    this.renderer.resize()
+    this.pointer = undefined
+    this.moveTo(x + .5 - this.target.width / this.tile / 2, depth - this.target.height / this.tile / 2, true)
   }
 
   setConstruction(construction: SectionConstruction) { this.construction = construction }
@@ -227,7 +238,7 @@ export class SectionView {
     construction?.readout(preview)
     this.renderer.draw(this.map, this.geology, this.camera, time, weather, running, hover,
       this.pointer ? this.selection(this.pointer) : undefined,
-      construction ? { ...construction.roomFrame, preview } : undefined, crew)
+      construction ? { ...construction.roomFrame, preview } : undefined, crew, this.industry)
     this.drawBubbles(crew)
     this.renderReadout(hover ?? this.toCell(this.center), crew)
   }
@@ -273,9 +284,10 @@ export class SectionView {
     const rock = validCell(cell.x, cell.depth) && !starterCell(cell.x, cell.depth)
       ? this.geology!.rock(cell.x, cell.depth) : undefined
     const opened = opening(map, cell.x, cell.depth)
+    const site = this.industry?.ruins[depth] ? ruinAt(map.seed, depth) : undefined
     const detail = [
       `第 ${depth} 层 · ${band.name}`, hardnessNames[band.hardness - 1],
-      rock?.feature ? featureNames[rock.feature] : band.use,
+      site && cell.x >= site.left && cell.x <= site.right ? ruins[site.id].name : rock?.feature ? featureNames[rock.feature] : band.use,
       rock?.risk && `${opened ? '现场' : '风险'}：${riskNames[rock.risk]}`,
     ].filter(Boolean).join('　/　')
     if (this.survey.textContent !== detail) this.survey.textContent = detail

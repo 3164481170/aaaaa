@@ -92,12 +92,13 @@ export class CrewPanel {
         .map(room => new Option(`${rooms[room.blueprint].name} · 第 ${room.depth} 层（${room.x}）`, cellKey(room.x, room.depth)))]
       this.element<HTMLSelectElement>('crew-station').replaceChildren(...options)
     }
-    const reserved = state.survivors.filter(person => !person.assignment).length
+    const postings = this.store.sectorPostings
+    const reserved = state.survivors.filter(person => !person.assignment && !postings.has(person.id)).length
     this.write('headcount', `${state.survivors.length} 人 · ${reserved} 机动`)
     for (const view of views) {
       const card = this.cards.get(view.survivor.id)
       if (!card) continue
-      const name = activityNames[view.activity]
+      const name = view.activity === 'work' && postings.has(view.survivor.id) ? '托管值岗' : activityNames[view.activity]
       card.status.textContent = `${view.blocked ? '待通路' : view.moving ? `前往${name}` : name} · 第 ${view.survivor.position.depth} 层`
       card.health.textContent = `健康 ${Math.round(view.survivor.vitals.health)}`
       card.row.dataset.activity = view.activity

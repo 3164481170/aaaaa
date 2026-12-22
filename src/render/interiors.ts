@@ -97,6 +97,33 @@ export class Interiors {
           r(7, 5, 3, 5, '#b3a073'); r(14, 4, 3, 6, '#7f9e8a'); r(20, 6, 5, 4, '#d0c1a3')
           if (active) r(24, 7, 2, 1, '#e0a669')
           break
+        case 'freightLift':
+          r(2, 0, 2, 16, s); r(13, 0, 2, 16, s); r(4, 4, 9, 9, b)
+          r(5, 5, 7, 7, d); r(6, 6, 5, 1, a); r(5, 11, 7, 1, s)
+          break
+        case 'mineRail':
+          r(1, 12, 14, 1, s); r(1, 14, 14, 1, b); r(3, 8, 10, 4, g)
+          r(4, 9, 8, 2, s); r(4, 12, 2, 2, d); r(10, 12, 2, 2, d)
+          break
+        case 'industrialPump':
+          r(2, 4, 11, 2, s); r(3, 5, 2, 7, p.water); r(6, 7, 8, 6, g)
+          r(8, 8, 4, 2, s); r(9, 11, 2, 1, a)
+          break
+        case 'drain':
+          r(0, 10, 16, 3, '#60726d'); r(6, 6, 3, 7, s); r(4, 6, 8, 1, b)
+          r(1, 11, 3, 1, p.water); r(11, 11, 4, 1, p.water)
+          break
+        case 'ventShaft':
+          r(3, 0, 10, 15, d); r(4, 4, 8, 8, s); r(5, 5, 6, 6, g)
+          if (active && phase % 2) { r(7, 5, 2, 6, s); r(5, 7, 6, 2, s) }
+          else { r(5, 5, 2, 2, s); r(9, 9, 2, 2, s) }
+          r(11, 12, 2, 1, a)
+          break
+        case 'geothermal':
+          r(2, 3, 25, 2, '#7d8280'); r(6, 4, 2, 6, s); r(22, 4, 2, 6, p.rust)
+          r(3, 12, 26, 2, b); r(6, 7, 18, 6, g); r(10, 8, 9, 2, s)
+          r(12 + (active ? phase : 0), 8, 2, 2, '#a1a78b'); r(22, 10, 2, 1, a)
+          break
         case 'radio':
           r(2, 12, 12, 2, b); r(3, 7, 10, 5, s); r(4, 8, 5, 2, d); r(5, 8, active ? phase + 1 : 1, 1, a)
           r(10, 8, 1, 2, p.rust); r(11, 3, 1, 4, s); r(9, 3, 4, 1, s)

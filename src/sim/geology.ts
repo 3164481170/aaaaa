@@ -1,3 +1,5 @@
+import { ruinCycle, ruinIds, ruins } from '../data/industry'
+import type { RuinId } from '../types/industry'
 import { bands, riskNames } from '../data/geology'
 import type { Cell, DigJob, Excavation, ExcavationKind, Feature, SiteRisk } from '../types/geology'
 import type { Inventory } from '../types/resources'
@@ -47,6 +49,36 @@ function roll(seed: number, x: number, depth: number, salt: number) {
   return hash(seed, x, depth, salt) / 4294967296
 }
 
+export interface RuinSite {
+  id: RuinId
+  depth: number
+  left: number
+  right: number
+}
+
+export function ruinAt(seed: number, depth: number): RuinSite | undefined {
+  if (depth < 0) return
+  const cycle = Math.floor(depth / ruinCycle)
+  const local = depth % ruinCycle
+  const id = ruinIds.find(candidate => local >= ruins[candidate].from && local <= ruins[candidate].to)
+  if (!id) return
+  const spec = ruins[id]
+  if (roll(seed, 0, cycle, spec.from) >= spec.chance * (cycle ? .82 : 1)) return
+  const offset = Math.floor(roll(seed, 1, cycle, spec.from) * (spec.to - spec.from + 1))
+  if (local !== spec.from + offset) return
+  const center = Math.floor(roll(seed, 2, cycle, spec.from) * 5) - 2
+  return { id, depth, left: center - spec.width, right: center + spec.width }
+}
+
+// The existing shaft graph is shared by passenger lifts and forced ventilation.
+export function surfaceShaft(map: Excavation, x: number, depth: number) {
+  if (depth > Object.keys(map.opened).length + 3) return false
+  for (let row = depth; row >= 1; row--) {
+    if (opening(map, x, row) !== 'shaft') return false
+  }
+  return opening(map, x, 0) === 'shaft'
+}
+
 export class Geology {
   private readonly layers = new Map<number, Rock[]>()
 
@@ -67,6 +99,8 @@ export class Geology {
 
   private generate(x: number, depth: number): Rock {
     const band = bandAt(depth)
+    const ruin = ruinAt(this.seed, depth)
+    if (ruin && x >= ruin.left && x <= ruin.right) return { variant: hash(this.seed, x, depth, 3) % 8 }
     // 三格窗口使岩脉可以跨越相邻格，深层按断裂与致密岩交替分布。
     const fault = depth >= 56 && Math.floor((depth - 56) / 7) % 2 === 0
     const vein = roll(this.seed, Math.floor((x + Math.floor(depth / 3)) / 3), depth, 1)
@@ -140,7 +174,10 @@ export function waterExposure(risk: SiteRisk | undefined): number {
 }
 
 export function advanceDig(map: Excavation, geology: Geology, inventory: Inventory, elapsedMs: number,
-  report: (message: string) => void): { completed: number; water: number } {
+  report: (message: string) => void,
+  deliver: (job: DigJob, resource: 'materials' | 'scrap', amount: number) => void = (_, resource, amount) => {
+    inventory[resource] += amount
+  }): { completed: number; water: number } {
   if (!map.queue.length) return { completed: 0, water: 0 }
   map.progressMs += elapsedMs
   let completed = 0
@@ -156,7 +193,7 @@ export function advanceDig(map: Excavation, geology: Geology, inventory: Invento
     for (const [index, drop] of band.drops.entries()) {
       const [min, max] = drop.quantity
       if (roll(map.seed, job.x, job.depth, 10 + index) < drop.probability) {
-        inventory[drop.resource] += min + Math.floor(roll(map.seed, job.x, job.depth, 20 + index) * (max - min + 1))
+        deliver(job, drop.resource, min + Math.floor(roll(map.seed, job.x, job.depth, 20 + index) * (max - min + 1)))
       }
     }
     const rock = geology.rock(job.x, job.depth)

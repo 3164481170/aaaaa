@@ -1,3 +1,4 @@
+import { newIndustry } from '../sim/industry'
 import { initialArmory } from '../data/expedition'
 import { dayDurationMs, maxLogEntries, rationResources } from '../data/balance'
 import { newOperations } from '../sim/operations'
@@ -25,7 +26,7 @@ export function newGame(): GameState {
     rooms: [...structuredClone(starterRooms), { blueprint: 'infirmary', x: 2, depth: 2, level: 1 }],
     utilities: { ...initialUtilities },
     survivors,
-    operations: newOperations(),
+    operations: newOperations(), industry: newIndustry(),
     events: newEventState(excavation.seed ^ 0x46524f53),
     logs: [{ day: 1, kind: 'system', message: '避难所交接完成，值班记录启用。' }],
   }

@@ -1,10 +1,11 @@
+import type { IndustryState, RuinId } from '../types/industry'
 import type { CrewView } from '../sim/survivors'
 import { SurvivorSprites } from './survivorSprites'
 import { footprint } from '../sim/construction'
 import type { GridForecast, LayoutLink } from '../sim/utilities'
 import type { Facility } from '../types/shelter'
 import { Interiors } from './interiors'
-import { bandAt, cellKey, digDuration, Geology, halfWidth, opening, starterCell } from '../sim/geology'
+import { bandAt, cellKey, digDuration, Geology, halfWidth, opening, ruinAt, starterCell } from '../sim/geology'
 import type { Cell, DigJob, Excavation } from '../types/geology'
 import type { WeatherId } from '../types/surface'
 import { palette as p } from './palette'
@@ -80,7 +81,7 @@ export class ExcavationRenderer {
   }
 
   draw(map: Excavation, geology: Geology, camera: PixelCamera, time: number, weather: WeatherId, running: boolean,
-    hover: Cell | undefined, selection: Selection | undefined, facilities: FacilityFrame | undefined, crew: readonly CrewView[]) {
+    hover: Cell | undefined, selection: Selection | undefined, facilities: FacilityFrame | undefined, crew: readonly CrewView[], industry?: IndustryState) {
     const { width, height } = this.canvas
     const { originX, originY, tile } = camera
     const pixel = tile / 16
@@ -94,11 +95,14 @@ export class ExcavationRenderer {
     const jobs = new Map(map.queue.map((job, index) => [cellKey(job.x, job.depth), index]))
     const network = facilities ? [...facilities.grid.active] : []
     const waterMain = network.some(room => room.blueprint === 'cistern')
-    const airMain = network.some(room => room.blueprint === 'filter')
+    const airMain = network.some(room => room.blueprint === 'filter' || room.blueprint === 'ventShaft')
+    const transport = facilities?.grid.transport
     for (let depth = firstDepth; depth <= lastDepth; depth++) {
       const band = bandAt(depth)
       const previousBand = depth > 0 ? bandAt(depth - 1) : undefined
       const top = originY + depth * tile
+      const ruin = industry?.ruins[depth] ? ruinAt(map.seed, depth) : undefined
+      const rails = transport?.rails.get(depth) ?? []
       for (let x = firstX; x <= lastX; x++) {
         const left = originX + x * tile
         const rock = geology.rock(x, depth)
@@ -116,6 +120,25 @@ export class ExcavationRenderer {
             if (waterMain) this.box(left, top + 13 * pixel, tile, pixel, '#657f7a')
             if (airMain) this.box(left, top + 3 * pixel, tile, pixel, '#697956')
             if ((x + depth) % 4 === 0) this.drawLight(left, top, tile, emergency)
+          }
+          if (ruin && x >= ruin.left && x <= ruin.right && opened !== 'shaft') {
+            this.drawRuin(ruin.id, industry?.ruins[depth] === 'reused', left, top, pixel, x, ruin.left, ruin.right)
+          }
+          if (rails.some(rail => x >= rail.left && x <= rail.right)) {
+            this.box(left, top + pixel * 13, tile, pixel, '#92957e')
+            this.box(left, top + pixel * 15, tile, pixel, '#52584c')
+            this.box(left + 4 * pixel, top + pixel * 13, 2 * pixel, 3 * pixel, '#77735c')
+            this.box(left + 12 * pixel, top + pixel * 13, 2 * pixel, 3 * pixel, '#77735c')
+          }
+          const lift = transport?.lifts.get(x)
+          if (opened === 'shaft' && lift && depth > 0 && depth <= lift.to) {
+            this.box(left + 3 * pixel, top, pixel, tile, '#818671')
+            this.box(left + 12 * pixel, top, pixel, tile, '#818671')
+            if (depth === Math.floor((time / 120) % Math.max(1, lift.to)) + 1) {
+              this.box(left + 4 * pixel, top + pixel * 4, 8 * pixel, 8 * pixel, '#8e8260')
+              this.box(left + 5 * pixel, top + pixel * 5, 6 * pixel, 6 * pixel, '#504c3d')
+              this.box(left + 10 * pixel, top + pixel * 5, pixel, pixel, p.lamp)
+            }
           }
           if (!starter && rock.risk) {
             if (rock.risk === 'inrush' || rock.risk === 'seepage') {
@@ -142,6 +165,10 @@ export class ExcavationRenderer {
           this.box(left, top, tile, pixel, '#1d2926')
           this.box(left, top + pixel, tile, pixel, '#aaa48c65')
         }
+        if (ruin && x >= ruin.left && x <= ruin.right) {
+          this.box(left, top + pixel * 4, tile, pixel, '#9c795b')
+          this.box(left + pixel * 2, top + pixel * 6, pixel * 6, pixel, '#6f5948')
+        }
         const order = jobs.get(cellKey(x, depth))
         if (order !== undefined) this.drawJob(left, top, tile, order === 0, map)
       }
@@ -162,6 +189,40 @@ export class ExcavationRenderer {
       const h = (Math.abs(selection.start.depth - selection.end.depth) + 1) * tile
       this.box(originX + x * tile, originY + depth * tile, w, h, '#e6c98430')
       this.outline(originX + x * tile, originY + depth * tile, w, h, pixel, p.selection)
+    }
+  }
+
+  private drawRuin(id: RuinId, reused: boolean, left: number, top: number, pixel: number, x: number, start: number, end: number) {
+    const line = (x: number, y: number, width: number, height: number, color: string) =>
+      this.box(left + x * pixel, top + y * pixel, width * pixel, height * pixel, color)
+    const steel = reused ? '#8e9a87' : '#6e7264'
+    const brick = '#9b795f'
+    line(0, 0, 16, 2, '#848370')
+    line(0, 2, 16, 1, '#494e42')
+    line(0, 14, 16, 2, '#60604e')
+    if (id === 'metro' || id === 'mine') {
+      line(0, 12, 16, 1, steel)
+      line(0, 14, 16, 1, '#444439')
+      if ((x - start) % 3 === 0 || x === end) {
+        line(1, 2, 2, 11, id === 'metro' ? steel : brick)
+        line(3, 2, 3, 2, steel)
+        line(6, 3, 4, 1, reused ? '#c9a86d' : '#655d50')
+      }
+    } else if (id === 'substation') {
+      line(0, 4, 16, 1, '#9a734f')
+      if (x % 2 === 0) {
+        line(3, 6, 10, 7, '#43564c')
+        line(5, 7, 6, 2, steel)
+        line(8, 10, 3, 1, reused ? '#b7a46d' : '#714840')
+      }
+    } else if (id === 'reservoir') {
+      line(0, 9, 16, 5, '#475e61')
+      line(0, 9, 16, 1, '#87a1a0')
+      if (x % 2 === 0) line(2, 4, 2, 10, steel)
+    } else if (x % 2 === 0) {
+      line(2, 6, 11, 7, '#766044')
+      line(2, 7, 11, 1, '#aa8a5f')
+      line(6, 9, 3, 2, steel)
     }
   }
 

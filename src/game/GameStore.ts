@@ -1,3 +1,5 @@
+import { advanceCargo, advanceEra, configureSector, noteRuin, queueCargo, receiveSettlers, salvageRuin } from '../sim/industry'
+import type { Sector } from '../types/industry'
 import { deploy, fieldAction, returnExpedition } from '../expedition/mission'
 import type { FieldAction } from '../expedition/mission'
 import type { Loadout } from '../types/expedition'
@@ -79,10 +81,12 @@ export class GameStore {
         const report = (kind: Parameters<typeof log>[1], message: string) => log(this.state, kind, message)
         const fallen = tickCrisis(this.state, report)
         if (fallen.length) {
+          this.clearLostForemen()
           this.archiveManualLosses()
           this.crew.reset()
         }
         this.refreshGrid()
+        advanceEra(this.state, this.forecast, report)
         advanceEventDay(this.state, { blackout: this.forecast.blackout, radioOnline: this.radioOnline,
           dieselUsed: beforeFuel - this.state.inventory.diesel }, report, fallen)
         this.refreshGrid()
@@ -98,25 +102,32 @@ export class GameStore {
 
   private advanceCrew(ms: number): boolean {
     const inventory = { ...this.state.inventory }
-    const effort = this.crew.tick(this.state, this.forecast, ms, (kind, message) => log(this.state, kind, message))
+    const report = (kind: Parameters<typeof log>[1], message: string) => log(this.state, kind, message)
+    const delivered = advanceCargo(this.state, this.forecast.transport, ms)
+    const effort = this.crew.tick(this.state, this.forecast, ms, report)
     const job = this.state.excavation.queue[0]
+    let discovered = false
     let settled = false
     let groundChanged = false
     if (job && effort > 0) {
-      const budget = Math.min(effort, digDuration(job.depth) - this.state.excavation.progressMs)
+      const { lifts, rails } = this.forecast.transport
+      const freight = lifts.get(0)
+      const mechanical = (freight && job.depth <= freight.to + 2 ? .35 : 0) + (rails.has(job.depth) ? .2 : 0)
+      const budget = Math.min(effort * (1 + mechanical), digDuration(job.depth) - this.state.excavation.progressMs)
       const { completed, water } = advanceDig(this.state.excavation, this.geology, this.state.inventory, budget,
-        message => log(this.state, 'alert', message))
+        message => report('alert', message), (cell, item, quantity) => queueCargo(this.state, cell, item, quantity))
       if (completed) {
         this.exposedWater += water
+        discovered = noteRuin(this.state, job, report)
         this.crew.topologyChanged()
         this.crew.excavationInjury(job, water, (kind, message) => log(this.state, kind, message))
         groundChanged = true
         settled = this.state.excavation.queue.length === 0
       }
     }
-    if (groundChanged || resourceIds.some(id => inventory[id] !== this.state.inventory[id])) this.refreshGrid()
+    if (groundChanged || delivered || resourceIds.some(id => inventory[id] !== this.state.inventory[id])) this.refreshGrid()
     this.crewRevision++
-    return settled
+    return settled || discovered || delivered
   }
 
   get crewViews() {
@@ -154,6 +165,7 @@ export class GameStore {
     log(this.state, result.wiped ? 'alert' : 'system', message)
     if (result.unlocked) log(this.state, 'system', '工业蓝图已归档，解锁二级水培架与基础制药台。')
     if (result.fallen.length) {
+      this.clearLostForemen()
       this.archiveManualLosses()
       presentMemorial(this.state, result.fallen)
       log(this.state, 'alert', `阵亡名录 · ${result.fallen.join('、')}。`)
@@ -162,6 +174,12 @@ export class GameStore {
     this.publish()
     this.notify(message)
     return null
+  }
+
+  private clearLostForemen() {
+    for (const sector of this.state.industry.sectors) {
+      if (sector.foreman && !this.state.survivors.some(person => person.id === sector.foreman)) sector.foreman = null
+    }
   }
 
   private archiveManualLosses() {
@@ -173,6 +191,7 @@ export class GameStore {
     manual.fallen.push(...structuredClone(fresh))
     manual.survivors = manual.survivors.filter(person => !ids.has(person.id))
     manual.operations.gate.guards = manual.operations.gate.guards.filter(id => !ids.has(id))
+    for (const sector of manual.industry.sectors) if (sector.foreman && ids.has(sector.foreman)) sector.foreman = null
     if (manual.expedition?.party.some(member => ids.has(member.survivorId))) manual.expedition = null
     for (const person of manual.survivors) {
       person.griefUntil = Math.max(person.griefUntil ?? 0, manual.day + 3)
@@ -207,6 +226,7 @@ export class GameStore {
   }
 
   private commitSchedule(message: string) {
+    this.crew.scheduleChanged()
     this.crewRevision++
     this.autosave()
     this.publish()
@@ -223,6 +243,42 @@ export class GameStore {
   }
 
   get grid() { return this.forecast }
+  get sectorPostings() { return this.crew.sectorPostings }
+
+  private get industryLocked() {
+    return !!this.state.expedition || !!this.state.operations.gate.raid || this.state.events.current?.resumeSpeed != null
+  }
+
+  reclaimSite(depth: number) {
+    if (this.industryLocked) return
+    const error = salvageRuin(this.state, depth, (kind, message) => log(this.state, kind, message))
+    if (error) return this.notify(error)
+    this.finishConstruction('遗迹已接管，可使用原有设施与通道。')
+  }
+
+  admitSettlers() {
+    if (this.industryLocked) return
+    const error = receiveSettlers(this.state, (kind, message) => log(this.state, kind, message))
+    if (error) return this.notify(error)
+    this.finishConstruction('转移人员已入站。')
+  }
+
+  setSector(sector: Sector, replaces?: number): boolean {
+    if (this.industryLocked) return false
+    const error = configureSector(this.state, sector, replaces)
+    if (error) {
+      this.notify(error)
+      return false
+    }
+    this.finishConstruction('工段排班托管已更新。')
+    return true
+  }
+
+  removeSector(from: number) {
+    if (this.industryLocked) return
+    this.state.industry.sectors = this.state.industry.sectors.filter(sector => sector.from !== from)
+    this.finishConstruction('工段托管已解除，原手动岗位保留。')
+  }
 
   get radioOnline() {
     return [...this.forecast.active].some(room => room.blueprint === 'radio')
@@ -368,6 +424,7 @@ export class GameStore {
     this.crewRevision++
     log(this.state, 'system', message)
     this.refreshGrid()
+    advanceEra(this.state, this.forecast, (kind, text) => log(this.state, kind, text))
     this.autosave()
     this.publish()
     this.notify(message)

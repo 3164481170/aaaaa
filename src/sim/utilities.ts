@@ -1,3 +1,6 @@
+import { heatDepth, pressureDepth } from '../data/industry'
+import { reusedSites, transportGrid } from './industry'
+import type { TransportGrid } from './industry'
 import { fuelSubstitutions } from '../data/balance'
 import { rooms } from '../data/shelter'
 import { weatherCatalog } from '../data/surface'
@@ -38,6 +41,12 @@ export function layoutLinks(room: Facility, placed: readonly Facility[], geology
       ? { kind: 'synergy', reason: '邻接过滤站 · 通电时由排风风机导出废气', neighbor: vent }
       : { kind: 'exclusion', reason: '深层缺少排风 · 热气和一氧化碳积聚' })
   }
+  if (room.blueprint === 'industrialPump' && !placed.some(other => other.blueprint === 'drain' && adjacentRooms(room, other))) {
+    links.push({ kind: 'exclusion', reason: '工业泵须邻接排水总管才能运行' })
+  }
+  if (room.blueprint === 'geothermal' && !placed.some(other => other.blueprint === 'ventShaft' && adjacentRooms(room, other))) {
+    links.push({ kind: 'exclusion', reason: '轮机须邻接通往地表的强排风井才能并网' })
+  }
   return links
 }
 
@@ -66,6 +75,10 @@ export interface GridForecast {
   offline: string[]
   next: UtilityState
   inventory: GameState['inventory']
+  transport: TransportGrid
+  pressure: number
+  deepCooling: number
+  industrialDrainage: number
 }
 
 export function surveyUtilitySites(state: Readonly<GameState>, geology: Geology) {
@@ -84,7 +97,30 @@ export function forecastGrid(state: Readonly<GameState>, geology: Geology, expos
   const offline: string[] = []
   const weather = weatherCatalog[state.weather]
   const substitution = fuelSubstitutions[0]!
-  let generated = 0
+  const reused = reusedSites(state)
+  // An old feeder supplies the local bus, with a cap for its single transmission corridor.
+  let generated = Math.min(68, reused.filter(site => site.id === 'substation').length * 34)
+  let deepCooling = 0
+  let industrialDrainage = 0
+  let reservedVentPower = 0
+  const cooling = new Set(state.rooms.filter(room => room.blueprint === 'ventShaft'))
+  const turbines = new Set<Facility>()
+  for (const room of state.rooms) {
+    if (room.blueprint !== 'geothermal') continue
+    const vent = [...cooling].find(other => adjacentRooms(room, other))
+    if (!vent) continue
+    const power = rooms.ventShaft.dailyUse.power! + vent.level - 1
+    if (!active.has(vent)) {
+      reservedVentPower += power
+      deepCooling += 11 + (vent.level - 1) * 8
+      active.add(vent)
+    }
+    turbines.add(room)
+    const output = (rooms.geothermal.dailyOutput.power ?? 0) + (room.level - 1) * 13
+    generated += Math.floor(output * (labor[cellKey(room.x, room.depth)] ?? 1))
+    active.add(room)
+  }
+  if (reused.some(site => site.id === 'reservoir')) inventory.water += Math.min(30, reused.filter(site => site.id === 'reservoir').length * 15)
   for (const room of state.rooms) {
     if (room.blueprint !== 'generator') continue
     const demand = rooms.generator.dailyUse.diesel ?? 0
@@ -105,12 +141,12 @@ export function forecastGrid(state: Readonly<GameState>, geology: Geology, expos
 
   const capacity = batteryCapacity(state.rooms)
   const startingCharge = Math.min(state.utilities.charge, capacity)
-  let remaining = generated + startingCharge
+  let remaining = generated + startingCharge - reservedVentPower
   const lighting = 3 + weather.extraPowerUse
   const blackout = remaining < lighting
   if (!blackout) remaining -= lighting
-  let delivered = blackout ? 0 : lighting
-  let requested = lighting
+  let delivered = reservedVentPower + (blackout ? 0 : lighting)
+  let requested = reservedVentPower + lighting
   // 走廊敷设共用母线与供水总管。无源设备先登记，净水泵优先于用水设施。
   const ordered = [...state.rooms].sort((a, b) =>
     (rooms[a.blueprint].powerPriority ?? -1) - (rooms[b.blueprint].powerPriority ?? -1))
@@ -118,8 +154,14 @@ export function forecastGrid(state: Readonly<GameState>, geology: Geology, expos
   let pumping = 0
   let medical = 0
   for (const room of ordered) {
-    if (room.blueprint === 'generator') continue
+    if (room.blueprint === 'generator' || active.has(room)) continue
     const spec = rooms[room.blueprint]
+    const drain = room.blueprint === 'industrialPump'
+      ? state.rooms.find(other => other.blueprint === 'drain' && adjacentRooms(room, other)) : undefined
+    if (room.blueprint === 'geothermal' || room.blueprint === 'industrialPump' && !drain) {
+      offline.push(spec.name)
+      continue
+    }
     const power = (spec.dailyUse.power ?? 0) + (room.level === 2 && spec.dailyUse.power ? 1 : 0)
     const water = spec.dailyUse.water ?? 0
     const food = spec.dailyUse.food ?? 0
@@ -144,6 +186,8 @@ export function forecastGrid(state: Readonly<GameState>, geology: Geology, expos
     if (room.blueprint === 'filter') filtration += room.level === 2 ? 9 : 5
     if (room.blueprint === 'cistern') pumping += room.level === 2 ? 9 : 3
     if (room.blueprint === 'infirmary') medical += room.level
+    if (room.blueprint === 'ventShaft') deepCooling += (room.depth >= heatDepth - 5 ? 11 : 3) + (room.level - 1) * 8
+    if (drain) industrialDrainage += 15 + (room.level - 1) * 9 + (drain.level - 1) * 5
   }
 
   const batteryUsed = Math.min(startingCharge, Math.max(0, delivered - generated))
@@ -160,18 +204,23 @@ export function forecastGrid(state: Readonly<GameState>, geology: Geology, expos
   const quarters = state.rooms.filter(room => room.blueprint === 'quarters')
   const exhaust = generators.filter(room => room.depth >= 6 &&
     !state.rooms.some(other => other.blueprint === 'filter' && active.has(other) && adjacentRooms(room, other))).length
+  const pressure = state.excavation.deepest >= pressureDepth
+    ? Math.min(28, 6 + Math.floor((state.excavation.deepest - pressureDepth) / 2)) : 0
+  const relief = reused.some(site => site.id === 'reservoir') ? 4 : 0
   const ambientHeat = state.rooms.reduce((heat, room) => {
-    if (footprint(room).bottom < 56) return heat
+    if (footprint(room).bottom < heatDepth) return heat
     return Math.max(heat, geology.rock(room.x, room.depth).feature === 'thermal' ? 6 : 4)
-  }, 0)
+  }, state.excavation.deepest >= heatDepth ? 7 : 0) + turbines.size * 3
   const doors = state.rooms.filter(room => room.blueprint === 'blastDoor' && room.depth <= 2 && room.x === 0)
   const infiltration = Math.max(.2, 1 - doors.reduce((n, room) => n + (room.level === 2 ? .55 : .35), 0))
   const next = {
     charge,
     dust: clamp(state.utilities.dust + (1 + weather.radiation * 3) * infiltration - filtration),
     carbonMonoxide: clamp(state.utilities.carbonMonoxide + exhaust * 6 - 1 - filtration / 2),
-    heat: clamp(state.utilities.heat + ambientHeat + exhaust * 4 - 1 - filtration),
-    seepage: clamp(state.utilities.seepage + Math.min(15, exposedWater) - pumping),
+    heat: clamp(Math.max(0, state.utilities.heat + exhaust * 4 - 1 - filtration - deepCooling / 2) +
+      Math.max(0, ambientHeat - deepCooling)),
+    seepage: clamp(Math.max(0, state.utilities.seepage + Math.min(15, exposedWater) - pumping -
+      Math.max(0, industrialDrainage - pressure)) + Math.max(0, pressure - relief - industrialDrainage)),
   }
   const rest = quarters.length ? Math.floor(quarters.reduce((sum, room) => {
     const noise = generators.reduce((factor, source) => {
@@ -183,5 +232,5 @@ export function forecastGrid(state: Readonly<GameState>, geology: Geology, expos
 
   return { active, generated, requested, delivered, blackout, capacity, batteryFlow: charge - startingCharge,
     rest: Math.max(0, rest - Math.floor((next.carbonMonoxide + next.heat) / 25)) + medical,
-    offline, next, inventory }
+    offline, next, inventory, transport: transportGrid(state, active), pressure, industrialDrainage, deepCooling }
 }

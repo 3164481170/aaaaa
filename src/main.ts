@@ -1,3 +1,4 @@
+import { eraStrip, industryPanel, IndustryPanel } from './ui/industryPanel'
 import { ExpeditionPanel, fieldPanel } from './expedition/panel'
 import './expedition/field.css'
 import { EventPanel, incidentDialog, incomingReport } from './ui/eventPanel'
@@ -62,6 +63,7 @@ app.innerHTML = `
             </div>
           </div>
         </div>
+        ${eraStrip}
         ${defensePanel}
         <div class="map-controls">
           <div class="map-tools" role="group" aria-label="剖面工具">
@@ -91,6 +93,7 @@ app.innerHTML = `
         <div class="room-list" id="rooms" aria-label="已登记设施"></div>
       </section>
       <aside class="sidebar" aria-label="避难所状态">
+        ${industryPanel}
         ${gatePanel}
         ${missionPanel}
         ${networkPanel}
@@ -132,6 +135,7 @@ const store = new GameStore(message => { notice.textContent = message })
 const view = new SectionView(byId<HTMLCanvasElement>('section'), byId('survey'), byId('job-status'), byId('crew-bubbles'),
   (start, end, kind) => store.excavate(start, end, kind), message => { notice.textContent = message })
 const crew = new CrewPanel(app, store)
+const industry = new IndustryPanel(store, view)
 const incidents = new EventPanel(store)
 const operations = new OperationsPanel(store, message => { notice.textContent = message })
 const expeditionEntry = byId<HTMLButtonElement>('open-expedition')
@@ -177,6 +181,7 @@ let running = true
 let lastDay = 0
 let lastGrid: GameStore['grid'] | undefined
 let lastCrew = -1
+let lastLargeCrewUpdate = -Infinity
 let lastLog: GameState['logs'][number] | undefined
 
 function renderSnapshot(state: Readonly<GameState>) {
@@ -220,10 +225,16 @@ store.subscribe(state => {
   const defending = !!state.operations.gate.raid
   expeditionEntry.disabled = defending
   view.setMap(state.excavation)
-  if (lastCrew !== store.crewRevision) {
+  view.setIndustry(state.industry)
+  const now = performance.now()
+  const refreshRoster = state.survivors.length < 18 || now - lastLargeCrewUpdate >= 125 || !state.speed
+  if (lastCrew !== store.crewRevision && refreshRoster) {
     lastCrew = store.crewRevision
-    crew.update(state, store.crewViews)
+    lastLargeCrewUpdate = now
+    const views = store.crewViews
+    crew.update(state, views)
   }
+  if (refreshRoster || lastGrid !== store.grid) industry.update(state)
   if (lastGrid !== store.grid) {
     lastGrid = store.grid
     construction.update(state)
