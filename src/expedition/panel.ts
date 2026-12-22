@@ -44,13 +44,18 @@ export const fieldPanel = `
             <button type="button" id="field-run" aria-pressed="false">快跑</button>
             <button type="button" id="field-light">开启手电</button>
             <button type="button" id="field-aim" aria-pressed="false">调整照向</button><button type="button" id="field-reload">换弹 · 2 AP</button></div>
-          <button type="button" id="field-turn">结束回合</button>
+          <div class="field-actions-group">
+            <button type="button" id="field-zoom-out" title="缩小视口">−</button>
+            <button type="button" id="field-zoom-in" title="放大视口">+</button>
+            <button type="button" id="field-center" title="聚焦当前队员">居中</button>
+            <button type="button" id="field-turn">结束回合</button>
+          </div>
         </header>
         <div class="field-map-wrap"><canvas id="field-map" tabindex="0" aria-label="俯视角地表行动地图" aria-describedby="field-map-help"></canvas></div>
         <footer class="field-legend" id="field-map-help">
           <span><i class="legend-sight"></i> 当前视野</span><span><i class="legend-memory"></i> 已探索</span>
           <span><i class="legend-sound"></i> 声波</span><span><i class="legend-heat"></i> 辐射热点</span><span><i class="legend-exit"></i> 撤离区</span>
-          <span>点击相邻地格或使用方向键移动</span>
+          <span>右键/中键拖动平移 · 滚轮缩放 · 双击队员居中</span>
         </footer>
         <p class="field-objective" id="field-objective" hidden></p>
         <div class="field-target" id="field-target"></div>
@@ -106,8 +111,11 @@ export class ExpeditionPanel {
   private orders = new Map<string, Loadout>()
   private memberId = ''
   private target: Point | undefined
+  private hover: Point | undefined
+  private pathFinder: (target: Point) => Point[] = () => []
   private item: string | undefined
   private reachable: ReadonlyMap<number, number> = new Map()
+  private panDrag: { id: number; x: number; y: number } | undefined
   private stance: Stance = 'sneak'
   private aiming = false
   private dragOffset = { x: 0, y: 0 }
@@ -165,7 +173,56 @@ export class ExpeditionPanel {
         this.withMember(who => ({ kind, who, point, stance: this.stance }))
       }
     })
+    this.el('field-zoom-out').addEventListener('click', () => this.renderer.zoomBy(-1))
+    this.el('field-zoom-in').addEventListener('click', () => this.renderer.zoomBy(1))
+    this.el('field-center').addEventListener('click', () => {
+      const member = this.active()
+      if (member) this.renderer.focusOn(member)
+    })
+    canvas.addEventListener('contextmenu', event => event.preventDefault())
+    canvas.addEventListener('pointerdown', event => {
+      if (event.button === 1 || event.button === 2) {
+        event.preventDefault()
+        this.panDrag = { id: event.pointerId, x: event.clientX, y: event.clientY }
+        canvas.setPointerCapture(event.pointerId)
+        canvas.classList.add('panning')
+      }
+    })
+    canvas.addEventListener('pointermove', event => {
+      if (this.panDrag && this.panDrag.id === event.pointerId) {
+        this.renderer.panByScreen(event.clientX - this.panDrag.x, event.clientY - this.panDrag.y)
+        this.panDrag.x = event.clientX
+        this.panDrag.y = event.clientY
+        return
+      }
+      this.hover = this.renderer.cell(event)
+    })
+    const endPan = (event: PointerEvent) => {
+      if (!this.panDrag || this.panDrag.id !== event.pointerId) return
+      this.panDrag = undefined
+      canvas.classList.remove('panning')
+    }
+    canvas.addEventListener('pointerup', endPan)
+    canvas.addEventListener('pointercancel', endPan)
+    canvas.addEventListener('pointerleave', () => { if (!this.panDrag) this.hover = undefined })
+    canvas.addEventListener('wheel', event => {
+      event.preventDefault()
+      if (event.deltaY) this.renderer.zoomBy(event.deltaY < 0 ? 1 : -1, event.clientX, event.clientY)
+    }, { passive: false })
+    canvas.addEventListener('dblclick', event => {
+      const point = this.renderer.cell(event)
+      const mission = this.current?.expedition
+      if (!point || !mission) return
+      const unit = mission.party.find(u => u.health > 0 && samePoint(u, point))
+      if (unit) {
+        this.selectMember(unit.survivorId)
+        this.renderer.focusOn(unit)
+      } else {
+        this.renderer.focusOn(point)
+      }
+    })
     canvas.addEventListener('click', event => {
+      if (event.button !== 0) return
       const point = this.renderer.cell(event)
       if (point) this.useCell(point)
     })
@@ -348,6 +405,8 @@ export class ExpeditionPanel {
     this.memberId = id
     this.item = undefined
     this.aiming = false
+    const unit = this.active()
+    if (unit) this.renderer.focusOn(unit)
     this.renderMission()
   }
 
@@ -361,9 +420,22 @@ export class ExpeditionPanel {
       const hit = field.impacts.at(-1)
       if (action.kind === 'shoot' || action.kind === 'strike') this.notice(hit?.damage ? `命中 · 伤害 ${hit.damage}` : '攻击落空。')
       else if (action.kind === 'endTurn') {
-        const damage = field.impacts.filter(event => event.hostile && event.turn === field.turn).reduce((sum, event) => sum + event.damage, 0)
+        const hostileHits = field.impacts.filter(event => event.hostile && event.turn === field.turn)
+        const damage = hostileHits.reduce((sum, event) => sum + event.damage, 0)
+        if (hostileHits.length) {
+          this.renderer.focusOn(hostileHits.at(-1)!.from)
+        } else {
+          const activeUnit = this.active()
+          if (activeUnit) this.renderer.focusOn(activeUnit)
+        }
         this.notice(damage ? `敌方回合造成 ${damage} 点伤害。存活队员 AP 已恢复。` : '新回合开始，队员行动点已恢复。')
-      } else this.notice('')
+      } else {
+        if (action.kind === 'move') {
+          const moved = this.active()
+          if (moved) this.renderer.focusOn(moved)
+        }
+        this.notice('')
+      }
     }
   }
 
@@ -446,7 +518,9 @@ export class ExpeditionPanel {
         <small>${unit.health <= 0 ? '阵亡' : `健康 ${Math.round(unit.health)} · 护甲 ${unit.armor} · ${gun}${ammo ? ` · 弹 ${unit.loaded}/${ammunition}` : ''} · 剂量 ${unit.radiation.toFixed(1)}${unit.injuries.length ? ` · ${unit.injuries.map(tag => injuries[tag].name).join('、')}` : ''}`}</small></span>
         <b data-ap="${unit.ap}">${unit.ap}/${unit.maxAp} AP</b></button>`
     }).join('')
-    this.reachable = march(mission, member, this.stance).distances
+    const plan = march(mission, member, this.stance)
+    this.reachable = plan.distances
+    this.pathFinder = plan.path
     this.renderTarget()
     if (this.item && !member.bag.some(item => item.id === this.item)) this.item = undefined
     this.renderGrid('field-pack', 'pack', member)
@@ -578,6 +652,6 @@ export class ExpeditionPanel {
 
   draw(time: number) {
     const mission = this.current?.expedition
-    if (mission) this.renderer.draw(mission, this.active(), this.target, this.reachable, time)
+    if (mission) this.renderer.draw(mission, this.active(), this.target, this.reachable, time, { hover: this.hover, stance: this.stance, pathTo: this.pathFinder })
   }
 }

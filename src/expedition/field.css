@@ -65,8 +65,9 @@
 .field-actions-group { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
 .field-tools button, .field-actions-group button { min-height: 28px; font-size: 11px; padding: 4px 8px; }
 .field-tools button[aria-pressed=true] { background: #3b4b38; border-color: #829271; color: #d7e0b6; }
-.field-map-wrap { display: flex; justify-content: center; background: #151b16; overflow: hidden; }
-#field-map { display: block; max-width: 100%; height: auto; aspect-ratio: 25 / 17; image-rendering: pixelated; cursor: crosshair; }
+.field-map-wrap { position: relative; width: 100%; height: clamp(460px, 64vh, 660px); background: #0c0f0f; overflow: hidden; }
+#field-map { display: block; width: 100%; height: 100%; image-rendering: pixelated; cursor: crosshair; touch-action: none; }
+#field-map.panning { cursor: grabbing; }
 #field-map:focus-visible { outline: 2px solid #dabb7d; outline-offset: -2px; }
 .field-legend {
   display: flex; flex-wrap: wrap; align-items: center; padding: 9px 11px; gap: 6px 13px;
