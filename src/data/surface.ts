@@ -1,0 +1,25 @@
+import type { SurfaceZone, WeatherDefinition, WeatherId, ZoneId } from '../types/surface'
+
+export const weatherCatalog: Record<WeatherId, WeatherDefinition> = {
+  overcast: { name: '灰霾阴天', temperature: -18, radiation: 0.8, weight: 35, waterOutputMultiplier: 1, extraPowerUse: 0 },
+  fallout: { name: '辐射沉降', temperature: -24, radiation: 2.7, weight: 25, waterOutputMultiplier: 0.8, extraPowerUse: 1 },
+  acidRain: { name: '酸雨', temperature: -12, radiation: 1.2, weight: 20, waterOutputMultiplier: 0.6, extraPowerUse: 0 },
+  deepFreeze: { name: '极寒', temperature: -38, radiation: 0.9, weight: 20, waterOutputMultiplier: 0.9, extraPowerUse: 5 },
+}
+
+export const surfaceZones = {
+  railDepot: { name: '铁路检修场', danger: 4, radiation: 2.1, weatherExposure: { fallout: 1.5 },
+    specialties: [{ resource: 'precisionParts', quantity: [1, 3], probability: 0.65 },
+      { resource: 'blueprints', quantity: [1, 1], probability: 0.25 }],
+    access: { kind: 'temporary', flag: 'railWindow', durationDays: 3 } },
+  clinic: { name: '区医院药库', danger: 3, radiation: 1.4, weatherExposure: { acidRain: 1.2 },
+    specialties: [{ resource: 'antibiotics', quantity: [1, 4], probability: 0.6 }],
+    access: { kind: 'permanent' } },
+  supplyDepot: { name: '民防物资站', danger: 3, radiation: 1.2, weatherExposure: { deepFreeze: 1.4 },
+    specialties: [{ resource: 'leadSheets', quantity: [1, 3], probability: 0.5 },
+      { resource: 'filters', quantity: [1, 2], probability: 0.7 }],
+    access: { kind: 'permanent' } },
+  seedStation: { name: '农业试验站', danger: 4, radiation: 1.8, weatherExposure: { fallout: 1.3 },
+    specialties: [{ resource: 'seeds', quantity: [1, 2], probability: 0.45 }],
+    access: { kind: 'permanent' } },
+} satisfies Record<ZoneId, SurfaceZone>

@@ -1,0 +1,106 @@
+import { dayDurationMs, maxLogEntries } from '../data/balance'
+import { initialWorld, events } from '../data/events'
+import { resourceIds } from '../data/resources'
+import { rooms } from '../data/shelter'
+import { weatherCatalog } from '../data/surface'
+import type { GameState } from '../types/game'
+
+export const storageKey = 'frostline.shelter'
+export const saveVersion = 1
+
+interface SaveData {
+  saveVersion: typeof saveVersion
+  automatic: GameState
+  manual?: GameState
+}
+
+type ReadResult = { ok: true; data?: SaveData } | { ok: false; message: string }
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value)
+const natural = (value: unknown): value is number => finite(value) && Number.isSafeInteger(value) && value >= 0
+const nonempty = (value: unknown): value is string => typeof value === 'string' && value.length > 0
+
+function isSurvivor(value: unknown): boolean {
+  if (!isRecord(value) || value.loyalty !== 'absolute' || !nonempty(value.id) ||
+    !nonempty(value.name) || !natural(value.age) || !nonempty(value.occupation) ||
+    !Array.isArray(value.traits) || !Array.isArray(value.injuries) ||
+    !isRecord(value.vitals) || !isRecord(value.relationships)) return false
+  const { vitals } = value
+  return ['stamina', 'health', 'radiation', 'sanity'].every(key => {
+    const metric = vitals[key]
+    return finite(metric) && metric >= 0 && metric <= 100
+  }) && value.traits.every(trait => ['mechanic', 'medic', 'agronomist', 'civilDefense', 'insomniac'].includes(trait)) &&
+    value.injuries.every(injury => ['frostbite', 'fracture', 'infection', 'radiationSickness', 'insomnia', 'trauma'].includes(injury)) &&
+    Object.values(value.relationships).every(relation =>
+      isRecord(relation) && finite(relation.affinity) && finite(relation.friction))
+}
+
+function isEffect(value: unknown): boolean {
+  if (!isRecord(value)) return false
+  switch (value.kind) {
+    case 'world':
+      return typeof value.variable === 'string' && Object.hasOwn(initialWorld, value.variable) && finite(value.delta)
+    case 'resources':
+      return isRecord(value.delta) && Object.entries(value.delta).every(([key, delta]) =>
+        resourceIds.some(id => id === key) && finite(delta))
+    case 'flag':
+      return nonempty(value.flag) && (value.durationDays === undefined || natural(value.durationDays))
+    default:
+      return false
+  }
+}
+
+function isEventState(value: unknown): boolean {
+  if (!isRecord(value) || !isRecord(value.world) || !isRecord(value.flags) ||
+    !Array.isArray(value.pendingFlags) || !isRecord(value.history)) return false
+  const { world } = value
+  return Object.keys(initialWorld).every(key => finite(world[key])) &&
+    Object.values(value.flags).every(flag => isRecord(flag) && natural(flag.activatedDay) &&
+      (flag.expiresDay === undefined || natural(flag.expiresDay))) &&
+    value.pendingFlags.every(flag => isRecord(flag) && nonempty(flag.flag) && natural(flag.triggerDay) &&
+      typeof flag.source === 'string' && Object.hasOwn(events, flag.source) &&
+      Array.isArray(flag.effects) && flag.effects.every(isEffect)) &&
+    Object.entries(value.history).every(([id, entry]) => Object.hasOwn(events, id) &&
+      isRecord(entry) && natural(entry.lastDay) && natural(entry.count))
+}
+
+function isGameState(value: unknown): value is GameState {
+  if (!isRecord(value)) return false
+  const { inventory } = value
+  return natural(value.day) && value.day > 0 &&
+    finite(value.dayProgressMs) && value.dayProgressMs >= 0 && value.dayProgressMs < dayDurationMs &&
+    (value.speed === 0 || value.speed === 1 || value.speed === 2 || value.speed === 4) &&
+    typeof value.weather === 'string' && Object.hasOwn(weatherCatalog, value.weather) &&
+    isRecord(inventory) && resourceIds.every(id => finite(inventory[id]) && inventory[id] >= 0) &&
+    Array.isArray(value.rooms) && value.rooms.every(id => typeof id === 'string' && Object.hasOwn(rooms, id)) &&
+    Array.isArray(value.survivors) && value.survivors.every(isSurvivor) &&
+    isEventState(value.events) &&
+    Array.isArray(value.logs) && value.logs.length <= maxLogEntries &&
+    value.logs.every(entry => isRecord(entry) && natural(entry.day) && typeof entry.message === 'string' &&
+      typeof entry.kind === 'string' && ['system', 'daily', 'weather', 'alert'].includes(entry.kind))
+}
+
+export function readSave(): ReadResult {
+  try {
+    const raw = window.localStorage.getItem(storageKey)
+    if (raw === null) return { ok: true }
+    const data: unknown = JSON.parse(raw)
+    if (!isRecord(data)) return { ok: false, message: '存档格式损坏。' }
+    if (data.saveVersion !== saveVersion) return { ok: false, message: '存档版本不兼容。' }
+    if (!isGameState(data.automatic) || (data.manual !== undefined && !isGameState(data.manual))) {
+      return { ok: false, message: '存档数据校验失败。' }
+    }
+    return { ok: true, data: {
+      saveVersion, automatic: data.automatic,
+      ...(data.manual === undefined ? {} : { manual: data.manual }),
+    } }
+  } catch (error) {
+    return { ok: false, message: error instanceof SyntaxError ? '存档格式损坏。' : '无法访问浏览器本地存储。' }
+  }
+}
+
+export function writeSave(automatic: GameState, manual?: GameState) {
+  const data: SaveData = { saveVersion, automatic, ...(manual === undefined ? {} : { manual }) }
+  window.localStorage.setItem(storageKey, JSON.stringify(data))
+}

@@ -1,0 +1,25 @@
+import type { EventState } from './events'
+import type { Inventory } from './resources'
+import type { RoomId, Survivor } from './shelter'
+import type { WeatherId } from './surface'
+
+export type Speed = 0 | 1 | 2 | 4
+export type LogKind = 'system' | 'daily' | 'weather' | 'alert'
+
+export interface LogEntry {
+  day: number
+  kind: LogKind
+  message: string
+}
+
+export interface GameState {
+  day: number
+  dayProgressMs: number
+  speed: Speed
+  weather: WeatherId
+  inventory: Inventory
+  rooms: RoomId[]
+  survivors: Survivor[]
+  events: EventState
+  logs: LogEntry[]
+}
