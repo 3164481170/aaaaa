@@ -1,4 +1,4 @@
-import type { Facility, RoomBlueprint, RoomId, Survivor, UtilityState } from '../types/shelter'
+import type { Facility, RoomBlueprint, RoomId, UtilityState } from '../types/shelter'
 
 export const rooms: Record<RoomId, RoomBlueprint> = {
   passage: { name: '竖井铁梯／通道', size: { width: 1, height: 1 }, buildCost: { scrap: 2, materials: 1 },
@@ -60,15 +60,3 @@ export const starterRooms: readonly Facility[] = [
 export const initialUtilities: UtilityState = {
   charge: 0, dust: 0, carbonMonoxide: 0, heat: 0, seepage: 0,
 }
-
-export const starterSurvivors: readonly Survivor[] = [
-  { id: 'lin', name: '林建国', age: 42, occupation: '机电维修', traits: ['mechanic', 'civilDefense'],
-    vitals: { stamina: 88, health: 94, radiation: 8, sanity: 82 }, injuries: [],
-    relationships: { zhou: { affinity: 24, friction: 0 } }, loyalty: 'absolute' },
-  { id: 'zhou', name: '周芸', age: 34, occupation: '医护', traits: ['medic'],
-    vitals: { stamina: 91, health: 97, radiation: 4, sanity: 88 }, injuries: [],
-    relationships: { lin: { affinity: 20, friction: 0 } }, loyalty: 'absolute' },
-  { id: 'he', name: '何志远', age: 27, occupation: '农技员', traits: ['agronomist', 'insomniac'],
-    vitals: { stamina: 79, health: 92, radiation: 6, sanity: 74 }, injuries: ['insomnia'],
-    relationships: {}, loyalty: 'absolute' },
-]

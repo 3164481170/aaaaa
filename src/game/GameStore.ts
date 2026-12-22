@@ -1,10 +1,14 @@
+import { professions, workStations } from '../data/survivors'
+import { CrewSimulation, crewPulse, laborFactors, workRoom } from '../sim/survivors'
+import { resourceIds } from '../data/resources'
+import type { Shift } from '../types/shelter'
 import { rooms } from '../data/shelter'
 import { batteryCapacity, forecastGrid, layoutLinks, surveyUtilitySites } from '../sim/utilities'
 import type { GridForecast } from '../sim/utilities'
 import { inspectPlacement, roomAt, shortages, spend } from '../sim/construction'
 import type { Facility, RoomId } from '../types/shelter'
 import { dayDurationMs } from '../data/balance'
-import { advanceDig, Geology, planDig } from '../sim/geology'
+import { advanceDig, digDuration, Geology, planDig } from '../sim/geology'
 import type { Cell, ExcavationKind } from '../types/geology'
 import type { GameState, Speed } from '../types/game'
 import { readSave, writeSave } from './saves'
@@ -14,6 +18,8 @@ type Listener = (state: Readonly<GameState>) => void
 
 export class GameStore {
   private state: GameState
+  private readonly crew = new CrewSimulation()
+  crewRevision = 0
   private geology: Geology
   private exposedWater: number
   private forecast: GridForecast
@@ -50,24 +56,82 @@ export class GameStore {
     let remaining = elapsedMs * this.state.speed
     let save = false
     while (remaining > 0) {
-      const step = Math.min(remaining, dayDurationMs - this.state.dayProgressMs)
+      const step = Math.min(remaining, dayDurationMs - this.state.dayProgressMs, crewPulse - this.state.crewPulseMs)
       this.state.dayProgressMs += step
+      this.state.crewPulseMs += step
       remaining -= step
-      const { completed, water } = advanceDig(this.state.excavation, this.geology, this.state.inventory, step,
-        message => log(this.state, 'alert', message))
-      if (completed) {
-        this.exposedWater += water
-        this.refreshGrid()
-        if (!this.state.excavation.queue.length) save = true
+      const midnight = this.state.dayProgressMs >= dayDurationMs
+      if (this.state.crewPulseMs >= crewPulse || midnight) {
+        save = this.advanceCrew(this.state.crewPulseMs) || save
+        this.state.crewPulseMs = 0
       }
-      if (this.state.dayProgressMs >= dayDurationMs) {
-        closeDay(this.state, this.forecast)
+      if (midnight) {
+        closeDay(this.state, forecastGrid(this.state, this.geology, this.exposedWater, laborFactors(this.state.survivors)))
         this.refreshGrid()
+        this.crewRevision++
         save = true
       }
     }
     if (save) this.autosave()
     this.publish()
+  }
+
+  private advanceCrew(ms: number): boolean {
+    const inventory = { ...this.state.inventory }
+    const effort = this.crew.tick(this.state, this.forecast, ms, (kind, message) => log(this.state, kind, message))
+    const job = this.state.excavation.queue[0]
+    let settled = false
+    let groundChanged = false
+    if (job && effort > 0) {
+      const budget = Math.min(effort, digDuration(job.depth) - this.state.excavation.progressMs)
+      const { completed, water } = advanceDig(this.state.excavation, this.geology, this.state.inventory, budget,
+        message => log(this.state, 'alert', message))
+      if (completed) {
+        this.exposedWater += water
+        this.crew.topologyChanged()
+        this.crew.excavationInjury(job, water, (kind, message) => log(this.state, kind, message))
+        groundChanged = true
+        settled = this.state.excavation.queue.length === 0
+      }
+    }
+    if (groundChanged || resourceIds.some(id => inventory[id] !== this.state.inventory[id])) this.refreshGrid()
+    this.crewRevision++
+    return settled
+  }
+
+  get crewViews() { return this.crew.views(this.state) }
+
+  assignSurvivor(id: string, cell: Cell | null, shift: Shift) {
+    const person = this.state.survivors.find(candidate => candidate.id === id)
+    if (!person || (cell && !workRoom(this.state.rooms, cell))) return
+    person.assignment = cell ? { x: cell.x, depth: cell.depth } : null
+    person.shift = shift
+    this.commitSchedule(`${person.name}的排班已更新。`)
+  }
+
+  quickSchedule(reserveOnly: boolean) {
+    const workers = [...this.state.survivors]
+    const reserved = workers.pop()
+    const stations = this.state.rooms.filter(room => workStations.includes(room.blueprint))
+    for (const person of workers) {
+      const station = reserveOnly ? undefined
+        : stations.find(room => professions[person.profession].specialties.includes(room.blueprint)) ?? stations[0]
+      if (station) stations.splice(stations.indexOf(station), 1)
+      person.assignment = station ? { x: station.x, depth: station.depth } : null
+      person.shift = 'day'
+    }
+    if (reserved) {
+      reserved.assignment = null
+      reserved.shift = 'night'
+    }
+    this.commitSchedule(reserveOnly ? '全员转为机动，保留日夜轮值。' : '岗位已按专长安排，至少保留一名夜班机动人员。')
+  }
+
+  private commitSchedule(message: string) {
+    this.crewRevision++
+    this.autosave()
+    this.publish()
+    this.notify(message)
   }
 
   excavate(start: Cell, end: Cell, kind: ExcavationKind): number {
@@ -89,6 +153,8 @@ export class GameStore {
     this.state = state
     this.geology = new Geology(state.excavation.seed)
     this.exposedWater = surveyUtilitySites(state, this.geology)
+    this.crew.reset()
+    this.crewRevision++
     this.refreshGrid()
   }
 
@@ -132,6 +198,9 @@ export class GameStore {
     this.state.inventory.materials += Math.floor((cost.materials ?? 0) / 2)
     this.state.inventory.scrap += Math.floor((cost.scrap ?? 0) / 2)
     this.state.rooms = this.state.rooms.filter(entry => entry !== room)
+    for (const person of this.state.survivors) {
+      if (person.assignment?.x === room.x && person.assignment.depth === room.depth) person.assignment = null
+    }
     this.state.utilities.charge = Math.min(this.state.utilities.charge, batteryCapacity(this.state.rooms))
     this.finishConstruction(`已拆除 ${rooms[room.blueprint].name}，回收部分建材与废料。`)
   }
@@ -144,6 +213,8 @@ export class GameStore {
   }
 
   private finishConstruction(message: string) {
+    this.crew.topologyChanged()
+    this.crewRevision++
     log(this.state, 'system', message)
     this.refreshGrid()
     this.autosave()

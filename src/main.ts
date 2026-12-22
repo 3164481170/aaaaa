@@ -1,3 +1,4 @@
+import { CrewPanel, crewPanel } from './ui/crewPanel'
 import { dayDurationMs } from './data/balance'
 import { resourceIds, resources } from './data/resources'
 import { rooms } from './data/shelter'
@@ -72,6 +73,7 @@ app.innerHTML = `
         <div class="viewport">
           <div class="view-label"><span class="signal" aria-hidden="true"></span> 地质剖面 <span class="view-station">/ 07</span></div>
           <canvas id="section" tabindex="0" role="region" data-mode="tunnel" aria-label="避难所地质剖面" aria-describedby="map-help"></canvas>
+          <div class="crew-bubbles" id="crew-bubbles" aria-hidden="true"></div>
           <div class="view-footer"><span id="job-status"></span></div>
         </div>
         <div class="map-readout">
@@ -82,10 +84,7 @@ app.innerHTML = `
       </section>
       <aside class="sidebar" aria-label="避难所状态">
         ${networkPanel}
-        <section class="panel roster">
-          <div class="panel-head"><h2>驻站人员</h2><span id="headcount"></span></div>
-          <ul id="survivors"></ul>
-        </section>
+        ${crewPanel}
         <section class="panel">
           <div class="panel-head"><h2>稀缺库存</h2></div>
           <dl id="scarce">${scarce.map(id =>
@@ -114,8 +113,9 @@ function byId<T extends HTMLElement = HTMLElement>(id: string): T {
 
 const notice = byId('notice')
 const store = new GameStore(message => { notice.textContent = message })
-const view = new SectionView(byId<HTMLCanvasElement>('section'), byId('survey'), byId('job-status'),
+const view = new SectionView(byId<HTMLCanvasElement>('section'), byId('survey'), byId('job-status'), byId('crew-bubbles'),
   (start, end, kind) => store.excavate(start, end, kind), message => { notice.textContent = message })
+const crew = new CrewPanel(app, store)
 const construction = new ConstructionPanel(app, store, view)
 const modeButtons = [...app.querySelectorAll<HTMLButtonElement>('button[data-mode]')]
 for (const button of modeButtons) {
@@ -141,16 +141,15 @@ const time = byId('clock-time')
 const progress = byId<HTMLProgressElement>('progress')
 const weather = byId('weather')
 const conditions = byId('conditions')
-const survivorCount = byId('headcount')
-const survivors = byId('survivors')
 const roomList = byId('rooms')
 const logs = byId('logs')
 const buttons = [...app.querySelectorAll<HTMLButtonElement>('[data-speed]')]
-const values = resourceIds.map(id => [id, app.querySelector<HTMLElement>(`[data-resource="${id}"]`)!] as const)
+const values = [...basics, ...scarce].map(id => [id, app.querySelector<HTMLElement>(`[data-resource="${id}"]`)!] as const)
 let currentWeather: GameState['weather'] = 'overcast'
 let running = true
 let lastDay = 0
 let lastGrid: GameStore['grid'] | undefined
+let lastCrew = -1
 let lastLog: GameState['logs'][number] | undefined
 
 function renderSnapshot(state: Readonly<GameState>) {
@@ -167,25 +166,6 @@ function renderSnapshot(state: Readonly<GameState>) {
     return cell
   }))
 
-  survivorCount.textContent = `${pad(state.survivors.length)} 人`
-  survivors.replaceChildren(...state.survivors.map(survivor => {
-    const entry = document.createElement('li')
-    const portrait = document.createElement('span')
-    portrait.className = 'portrait'
-    portrait.setAttribute('aria-hidden', 'true')
-    const name = document.createElement('span')
-    name.className = 'survivor-name'
-    name.textContent = survivor.name
-    const occupation = document.createElement('small')
-    occupation.textContent = survivor.occupation
-    const health = document.createElement('small')
-    health.className = 'health'
-    health.textContent = `健康 ${survivor.vitals.health}`
-    name.append(occupation)
-    entry.append(portrait, name, health)
-    return entry
-  }))
-
   logs.replaceChildren(...state.logs.map(log => {
     const entry = document.createElement('li')
     const label = document.createElement('small')
@@ -200,6 +180,10 @@ function renderSnapshot(state: Readonly<GameState>) {
 
 store.subscribe(state => {
   view.setMap(state.excavation)
+  if (lastCrew !== store.crewRevision) {
+    lastCrew = store.crewRevision
+    crew.update(state, store.crewViews)
+  }
   if (lastGrid !== store.grid) {
     lastGrid = store.grid
     construction.update(state)
@@ -251,7 +235,7 @@ window.setInterval(() => store.autosave(), 5000)
 function frame(now: number) {
   if (!document.hidden && !resetDialog.open) store.advance(now - previous)
   previous = now
-  view.draw(now, currentWeather, running && !resetDialog.open)
+  view.draw(now, currentWeather, running && !resetDialog.open, store.crewViews)
   requestAnimationFrame(frame)
 }
 requestAnimationFrame(frame)

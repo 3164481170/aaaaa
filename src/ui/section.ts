@@ -1,3 +1,4 @@
+import type { CrewView } from '../sim/survivors'
 import { featureNames, hardnessNames, riskNames } from '../data/geology'
 import { ExcavationRenderer } from '../render/ExcavationRenderer'
 import type { BuildPreview, FacilityFrame, PixelCamera, Selection } from '../render/ExcavationRenderer'
@@ -34,21 +35,22 @@ export class SectionView {
   private drag: Drag | undefined
   private pointer: Point | undefined
   private lastFrame = 0
+  private readonly bubbles = new Map<string, HTMLElement>()
 
   constructor(
     private readonly target: HTMLCanvasElement,
     private readonly survey: HTMLElement,
     private readonly jobStatus: HTMLElement,
+    private readonly bubbleLayer: HTMLElement,
     private readonly queueDig: (start: Cell, end: Cell, kind: ExcavationKind) => number,
     private readonly notify: (message: string) => void,
   ) {
     this.renderer = new ExcavationRenderer(target)
     this.renderer.resize()
     new ResizeObserver(() => {
-      const centerX = this.left + target.width / this.tile / 2
-      const centerY = this.top + target.height / this.tile / 2
+      const centerX = this.targetLeft + target.width / this.tile / 2
       this.renderer.resize()
-      this.moveTo(centerX - target.width / this.tile / 2, centerY - target.height / this.tile / 2, true)
+      this.moveTo(centerX - target.width / this.tile / 2, this.targetTop, true)
     }).observe(target)
 
     target.addEventListener('contextmenu', event => event.preventDefault())
@@ -209,7 +211,7 @@ export class SectionView {
     }
   }
 
-  draw(time: number, weather: WeatherId, running: boolean) {
+  draw(time: number, weather: WeatherId, running: boolean, crew: readonly CrewView[]) {
     if (!this.map || !this.geology) return
     const mix = 1 - Math.exp(-Math.min(time - this.lastFrame, 100) / 44)
     this.lastFrame = time
@@ -225,11 +227,46 @@ export class SectionView {
     construction?.readout(preview)
     this.renderer.draw(this.map, this.geology, this.camera, time, weather, running, hover,
       this.pointer ? this.selection(this.pointer) : undefined,
-      construction ? { ...construction.roomFrame, preview } : undefined)
-    this.renderReadout(hover ?? this.toCell(this.center))
+      construction ? { ...construction.roomFrame, preview } : undefined, crew)
+    this.drawBubbles(crew)
+    this.renderReadout(hover ?? this.toCell(this.center), crew)
   }
 
-  private renderReadout(cell: Cell) {
+  private drawBubbles(crew: readonly CrewView[]) {
+    const camera = this.camera
+    const width = this.target.clientWidth
+    const ratio = width / this.target.width
+    const shown = new Set<string>()
+    const rows: { x: number; y: number }[] = []
+    for (const agent of crew) {
+      if (!agent.bubble) continue
+      const x = (camera.originX + (agent.x + .5) * camera.tile) * ratio
+      let y = (camera.originY + agent.depth * camera.tile) * ratio
+      if (x < 0 || x > width || y < 25 || y > this.target.clientHeight) continue
+      const left = Math.max(8, Math.min(x - 70, width - 170))
+      for (const row of rows) if (Math.abs(row.x - left) < 160 && Math.abs(row.y - y) < 44) y = row.y - 50
+      if (y < 34) continue
+      rows.push({ x: left, y })
+      const id = agent.survivor.id
+      shown.add(id)
+      let node = this.bubbles.get(id)
+      if (!node) {
+        node = document.createElement('span')
+        this.bubbleLayer.append(node)
+        this.bubbles.set(id, node)
+      }
+      const speech = `${agent.survivor.name}：${agent.bubble}`
+      if (node.textContent !== speech) node.textContent = speech
+      node.style.transform = `translate(${Math.round(left)}px, ${Math.round(y - 7)}px) translateY(-100%)`
+    }
+    for (const [id, bubble] of this.bubbles) {
+      if (shown.has(id)) continue
+      bubble.remove()
+      this.bubbles.delete(id)
+    }
+  }
+
+  private renderReadout(cell: Cell, crew: readonly CrewView[]) {
     const map = this.map!
     const depth = Math.max(0, cell.depth)
     const band = bandAt(depth)
@@ -244,8 +281,12 @@ export class SectionView {
     if (this.survey.textContent !== detail) this.survey.textContent = detail
 
     const active = map.queue[0]
+    const excavators = active ? crew.filter(person => person.activity === 'dig') : []
+    const crewStatus = excavators.some(person => !person.moving && !person.blocked) ? '正在挖掘'
+      : excavators.some(person => person.moving) ? '前往作业面'
+        : excavators.length ? '待打通梯道' : '等候机动班'
     const status = active
-      ? `最深 ${map.deepest} 层 · 待施工 ${map.queue.length} 格 · 第 ${active.depth} 层 ${Math.floor(100 * map.progressMs / digDuration(active.depth))}%`
+      ? `最深 ${map.deepest} 层 · 待施工 ${map.queue.length} 格 · 第 ${active.depth} 层 ${Math.floor(100 * map.progressMs / digDuration(active.depth))}% · ${crewStatus}`
       : `最深 ${map.deepest} 层 · 待施工 0 格`
     if (status !== this.jobStatus.textContent) this.jobStatus.textContent = status
   }

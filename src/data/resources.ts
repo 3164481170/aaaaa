@@ -13,6 +13,9 @@ export const resources: ResourceCatalog = {
   antibiotics: { name: '广谱抗生素', unit: '剂', kind: 'scarce' },
   leadSheets: { name: '铅板', unit: '块', kind: 'scarce' },
   filters: { name: '防毒滤芯', unit: '只', kind: 'scarce' },
+  dressings: { name: '无菌敷料', unit: '包', kind: 'medical' },
+  splints: { name: '夹板', unit: '副', kind: 'medical' },
+  supportKits: { name: '补液护理包', unit: '包', kind: 'medical' },
   seeds: { name: '高纯度种子', unit: '袋', kind: 'scarce' },
 }
 
@@ -20,5 +23,5 @@ export const resourceIds = Object.keys(resources) as ResourceId[]
 
 export const initialInventory: Inventory = {
   power: 128, water: 84, food: 58, scrap: 36, materials: 24, diesel: 42, biogas: 0,
-  precisionParts: 2, blueprints: 0, antibiotics: 3, leadSheets: 1, filters: 4, seeds: 0,
+  precisionParts: 2, blueprints: 0, antibiotics: 3, leadSheets: 1, filters: 4, seeds: 0, dressings: 3, splints: 2, supportKits: 2,
 }

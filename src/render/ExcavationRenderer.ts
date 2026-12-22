@@ -1,3 +1,5 @@
+import type { CrewView } from '../sim/survivors'
+import { SurvivorSprites } from './survivorSprites'
 import { footprint } from '../sim/construction'
 import type { GridForecast, LayoutLink } from '../sim/utilities'
 import type { Facility } from '../types/shelter'
@@ -44,6 +46,7 @@ interface Debris {
 export class ExcavationRenderer {
   private readonly sprites = new Sprites()
   private readonly interiors = new Interiors()
+  private readonly people = new SurvivorSprites()
   private readonly ctx: CanvasRenderingContext2D
   private readonly dust = Array.from({ length: 95 }, (_, i) => ({
     x: (i * 131 + 53) % 997 / 997, y: (i * 41 + 23) % 211 / 211, drift: 1 + i % 5,
@@ -77,7 +80,7 @@ export class ExcavationRenderer {
   }
 
   draw(map: Excavation, geology: Geology, camera: PixelCamera, time: number, weather: WeatherId, running: boolean,
-    hover: Cell | undefined, selection: Selection | undefined, facilities?: FacilityFrame) {
+    hover: Cell | undefined, selection: Selection | undefined, facilities: FacilityFrame | undefined, crew: readonly CrewView[]) {
     const { width, height } = this.canvas
     const { originX, originY, tile } = camera
     const pixel = tile / 16
@@ -146,9 +149,10 @@ export class ExcavationRenderer {
 
     if (facilities) this.drawFacilities(facilities, camera, time, { firstX, lastX, firstDepth, lastDepth })
     const active = map.queue[0]
-    if (active && running && active.x >= firstX && active.x <= lastX &&
+    if (active && running && crew.some(person => person.activity === 'dig' && !person.moving && !person.blocked) && active.x >= firstX && active.x <= lastX &&
       active.depth >= firstDepth && active.depth <= lastDepth) this.emitDebris(time, active)
     this.drawDebris(time, camera)
+    this.drawSurvivors(crew, camera, time, running)
 
     if (hover && !selection) this.outline(originX + hover.x * tile, originY + hover.depth * tile, tile, tile, pixel, '#d7c39c8c')
     if (selection) {
@@ -158,6 +162,24 @@ export class ExcavationRenderer {
       const h = (Math.abs(selection.start.depth - selection.end.depth) + 1) * tile
       this.box(originX + x * tile, originY + depth * tile, w, h, '#e6c98430')
       this.outline(originX + x * tile, originY + depth * tile, w, h, pixel, p.selection)
+    }
+  }
+
+  private drawSurvivors(crew: readonly CrewView[], { tile, originX, originY }: PixelCamera, time: number, running: boolean) {
+    const pixel = tile / 16
+    for (const [index, agent] of crew.entries()) {
+      const offset = (index % 3 - 1) * (agent.climbing ? 1 : 3)
+      const x = originX + Math.round(agent.x * 16 + offset) * pixel
+      const y = originY + Math.round(agent.depth * 16) * pixel
+      if (x + tile < 0 || y + tile < 0 || x >= this.canvas.width || y >= this.canvas.height) continue
+      const pose = agent.activity === 'fainted' ? 'fainted' : agent.climbing ? 'climb'
+        : agent.moving ? 'walk' : agent.blocked ? 'reserve' : agent.activity
+      this.ctx.drawImage(this.people.draw(agent.survivor.profession, pose, running ? Math.floor(time / 175) % 2 : 0),
+        x, y, tile, tile)
+      if (agent.activity === 'fainted' || agent.survivor.mental !== 'steady') {
+        this.box(x + 12 * pixel, y + 2 * pixel, pixel, 3 * pixel, p.alarm)
+        this.box(x + 12 * pixel, y + 6 * pixel, pixel, pixel, p.alarm)
+      }
     }
   }
 

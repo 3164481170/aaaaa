@@ -38,4 +38,21 @@ export const events: Record<EventId, EventDefinition> = {
           effects: [{ kind: 'world', variable: 'groundwaterContamination', delta: 2 }] }] },
     ],
   },
+  crewRelief: {
+    title: '有人主动接班', description: '曾一起下井的人在医务室外等着，提出替伤员守完余下的班。',
+    conditions: [{ kind: 'flag', flag: 'crewBond', present: true }],
+    cooldownDays: 5, baseWeight: 6, repeatWeightMultiplier: .6,
+    choices: [{ id: 'authorize', label: '同意代班', intuition: '他们会互相照料。',
+      effects: [], delayedFlags: [{ flag: 'reliefArranged', afterDays: 1,
+        effects: [{ kind: 'world', variable: 'crewStress', delta: -4 }] }] }],
+  },
+  silentMess: {
+    title: '餐桌上的空位', description: '两名值班员错开了领饭时间，交接记录也开始越写越短。',
+    conditions: [{ kind: 'flag', flag: 'crewTension', present: true },
+      { kind: 'world', variable: 'crewStress', min: 35 }],
+    cooldownDays: 4, baseWeight: 8, repeatWeightMultiplier: .55,
+    choices: [{ id: 'space', label: '临时错开两人的班次', intuition: '让他们喘口气。',
+      effects: [], delayedFlags: [{ flag: 'handoverAdjusted', afterDays: 1,
+        effects: [{ kind: 'world', variable: 'crewStress', delta: -3 }] }] }],
+  },
 }

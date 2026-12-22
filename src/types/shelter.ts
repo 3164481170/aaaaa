@@ -42,17 +42,41 @@ export interface RoomBlueprint {
 }
 
 export type SurvivorId = string
-export type Injury = 'frostbite' | 'fracture' | 'infection' | 'radiationSickness' | 'insomnia' | 'trauma'
+export type Injury = 'frostbite' | 'fracture' | 'infection' | 'lungInfection' | 'bleeding'
+  | 'radiationSickness' | 'insomnia' | 'trauma'
+export type Trait = 'mechanic' | 'medic' | 'agronomist' | 'civilDefense' | 'insomniac'
+  | 'claustrophobic' | 'smoker' | 'ironStomach' | 'radiationSensitive'
+export type Profession = 'veteran' | 'electrician' | 'surgeon' | 'agronomist' | 'orderly'
+export type Shift = 'day' | 'night' | 'overtime'
+export type MentalState = 'steady' | 'numb' | 'insomnia' | 'guilt' | 'overexertion'
+
+export interface Relationship {
+  affinity: number
+  friction: number
+  care: number
+}
 
 export interface Survivor {
   id: SurvivorId
   name: string
   age: number
   occupation: string
-  traits: readonly ('mechanic' | 'medic' | 'agronomist' | 'civilDefense' | 'insomniac')[]
-  /** 四项状态范围均为 0–100，辐射值越低越好。 */
-  vitals: { stamina: number; health: number; radiation: number; sanity: number }
-  injuries: readonly Injury[]
-  relationships: Readonly<Partial<Record<SurvivorId, { affinity: number; friction: number }>>>
+  profession: Profession
+  traits: readonly Trait[]
+  vitals: {
+    stamina: number; health: number; radiation: number; radiationLoad: number
+    sanity: number; morale: number; satiety: number; hydration: number
+  }
+  injuries: Injury[]
+  relationships: Partial<Record<SurvivorId, Relationship>>
   loyalty: 'absolute'
+  position: Cell
+  assignment: Cell | null
+  shift: Shift
+  mental: MentalState
+  foodDay: number
+  waterDay: number
+  faintMs: number
+  care: { injury: Injury; elapsedMs: number } | null
+  work: Partial<Record<string, { effort: number; ms: number }>>
 }

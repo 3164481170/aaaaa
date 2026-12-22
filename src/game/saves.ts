@@ -1,6 +1,9 @@
+import { initialDuty, injuries, mentalStates, professions, shiftNames, traitNames } from '../data/survivors'
+import { crewPulse, workRoom } from '../sim/survivors'
+import type { Cell } from '../types/geology'
 import { dayDurationMs, maxLogEntries } from '../data/balance'
 import { initialWorld, events } from '../data/events'
-import { resourceIds } from '../data/resources'
+import { initialInventory, resourceIds } from '../data/resources'
 import { initialUtilities, rooms, starterRooms } from '../data/shelter'
 import { weatherCatalog } from '../data/surface'
 import { cellKey, digDuration, digNeighbors, newExcavation, opening, queueCapacity, starterCell, validCell } from '../sim/geology'
@@ -11,7 +14,7 @@ import type { Facility, RoomId } from '../types/shelter'
 import type { GameState } from '../types/game'
 
 export const storageKey = 'frostline.shelter'
-export const saveVersion = 3
+export const saveVersion = 4
 
 interface SaveData {
   saveVersion: typeof saveVersion
@@ -24,21 +27,37 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value)
 const natural = (value: unknown): value is number => finite(value) && Number.isSafeInteger(value) && value >= 0
+const nonnegative = (value: unknown): value is number => finite(value) && value >= 0
 const nonempty = (value: unknown): value is string => typeof value === 'string' && value.length > 0
 
-function isSurvivor(value: unknown): boolean {
+function isCell(value: unknown): value is Cell {
+  return isRecord(value) && finite(value.x) && finite(value.depth) && validCell(value.x, value.depth)
+}
+
+function isSurvivor(value: unknown, map: Excavation, placed: Facility[], day: number): boolean {
   if (!isRecord(value) || value.loyalty !== 'absolute' || !nonempty(value.id) ||
     !nonempty(value.name) || !natural(value.age) || !nonempty(value.occupation) ||
+    !nonempty(value.profession) || !Object.hasOwn(professions, value.profession) ||
+    !nonempty(value.shift) || !Object.hasOwn(shiftNames, value.shift) ||
+    !nonempty(value.mental) || !Object.hasOwn(mentalStates, value.mental) ||
     !Array.isArray(value.traits) || !Array.isArray(value.injuries) ||
-    !isRecord(value.vitals) || !isRecord(value.relationships)) return false
+    !isRecord(value.vitals) || !isRecord(value.relationships) || !isRecord(value.work) ||
+    !isCell(value.position) || !opening(map, value.position.x, value.position.depth) ||
+    (value.assignment !== null && (!isCell(value.assignment) || !workRoom(placed, value.assignment))) ||
+    !natural(value.foodDay) || value.foodDay > day || !natural(value.waterDay) || value.waterDay > day ||
+    !finite(value.faintMs) || value.faintMs < 0) return false
   const { vitals } = value
-  return ['stamina', 'health', 'radiation', 'sanity'].every(key => {
-    const metric = vitals[key]
-    return finite(metric) && metric >= 0 && metric <= 100
-  }) && value.traits.every(trait => ['mechanic', 'medic', 'agronomist', 'civilDefense', 'insomniac'].includes(trait)) &&
-    value.injuries.every(injury => ['frostbite', 'fracture', 'infection', 'radiationSickness', 'insomnia', 'trauma'].includes(injury)) &&
-    Object.values(value.relationships).every(relation =>
-      isRecord(relation) && finite(relation.affinity) && finite(relation.friction))
+  const knownInjury = (tag: unknown) => nonempty(tag) && Object.hasOwn(injuries, tag)
+  return nonnegative(vitals.radiation) &&
+    ['stamina', 'health', 'radiationLoad', 'sanity', 'morale', 'satiety', 'hydration']
+      .every(name => nonnegative(vitals[name]) && vitals[name] <= 100) &&
+    value.traits.every(trait => nonempty(trait) && Object.hasOwn(traitNames, trait)) &&
+    value.injuries.every(knownInjury) &&
+    (value.care === null || (isRecord(value.care) && knownInjury(value.care.injury) &&
+      value.care.injury !== 'insomnia' && value.injuries.includes(value.care.injury) && nonnegative(value.care.elapsedMs))) &&
+    Object.values(value.relationships).every(relation => isRecord(relation) && nonnegative(relation.affinity) &&
+      relation.affinity <= 100 && nonnegative(relation.friction) && relation.friction <= 100 && natural(relation.care)) &&
+    Object.values(value.work).every(work => isRecord(work) && nonnegative(work.effort) && nonnegative(work.ms))
 }
 
 function isEffect(value: unknown): boolean {
@@ -124,7 +143,8 @@ function readFacilities(value: unknown, map: Excavation): Facility[] | undefined
 
 function isGameState(value: unknown): value is GameState {
   if (!isRecord(value)) return false
-  const { inventory, excavation, utilities } = value
+  const { inventory, excavation, utilities, day } = value
+  if (!natural(day) || day < 1 || !nonnegative(value.crewPulseMs) || value.crewPulseMs >= crewPulse) return false
   if (!isExcavation(excavation) || !isRecord(utilities)) return false
   const placed = readFacilities(value.rooms, excavation)
   if (!placed || !finite(utilities.charge) || utilities.charge < 0 ||
@@ -133,12 +153,13 @@ function isGameState(value: unknown): value is GameState {
       const measure = utilities[key]
       return finite(measure) && measure >= 0 && measure <= 100
     })) return false
-  return natural(value.day) && value.day > 0 &&
-    finite(value.dayProgressMs) && value.dayProgressMs >= 0 && value.dayProgressMs < dayDurationMs &&
+  const roster = value.survivors
+  return finite(value.dayProgressMs) && value.dayProgressMs >= 0 && value.dayProgressMs < dayDurationMs &&
     (value.speed === 0 || value.speed === 1 || value.speed === 2 || value.speed === 4) &&
     typeof value.weather === 'string' && Object.hasOwn(weatherCatalog, value.weather) &&
     isRecord(inventory) && resourceIds.every(id => finite(inventory[id]) && inventory[id] >= 0) &&
-    Array.isArray(value.survivors) && value.survivors.every(isSurvivor) &&
+    Array.isArray(roster) && roster.every(person => isSurvivor(person, excavation, placed, day)) &&
+    new Set(roster.map(person => person.id)).size === roster.length &&
     isEventState(value.events) &&
     Array.isArray(value.logs) && value.logs.length <= maxLogEntries &&
     value.logs.every(entry => isRecord(entry) && natural(entry.day) && typeof entry.message === 'string' &&
@@ -151,15 +172,28 @@ export function readSave(): ReadResult {
     if (raw === null) return { ok: true }
     const data: unknown = JSON.parse(raw)
     if (!isRecord(data)) return { ok: false, message: '存档格式损坏。' }
-    if (data.saveVersion !== saveVersion && data.saveVersion !== 1 && data.saveVersion !== 2) {
+    if (![1, 2, 3, saveVersion].some(version => data.saveVersion === version)) {
       return { ok: false, message: '存档版本不兼容。' }
     }
     const migrate = (slot: unknown) => {
       if (data.saveVersion === saveVersion || !isRecord(slot) || !Array.isArray(slot.rooms)) return slot
       const names = slot.rooms
-      const placed = starterRooms.filter(room =>
+      const placed = data.saveVersion === 3 ? names : starterRooms.filter(room =>
         room.blueprint === 'passage' || room.blueprint === 'blastDoor' || names.includes(room.blueprint))
-      return { ...slot, rooms: placed, utilities: { ...initialUtilities },
+      const survivors = Array.isArray(slot.survivors) ? slot.survivors.map((person, index) => {
+        if (!isRecord(person) || !isRecord(person.vitals) || !isRecord(person.relationships)) return person
+        const traits: unknown[] = Array.isArray(person.traits) ? person.traits : []
+        const profession = traits.includes('medic') ? 'surgeon' : traits.includes('mechanic') ? 'electrician'
+          : traits.includes('agronomist') ? 'agronomist' : 'veteran'
+        const relationships = Object.fromEntries(Object.entries(person.relationships).map(([id, link]) =>
+          [id, isRecord(link) ? { ...link, care: 0 } : link]))
+        return { ...person, ...initialDuty(index), profession, relationships,
+          vitals: { morale: 78, satiety: 76, hydration: 78, radiationLoad: 0, ...person.vitals } }
+      }) : slot.survivors
+      const inventory = isRecord(slot.inventory) ? { dressings: initialInventory.dressings,
+        splints: initialInventory.splints, supportKits: initialInventory.supportKits, ...slot.inventory } : slot.inventory
+      return { ...slot, rooms: placed, utilities: data.saveVersion === 3 ? slot.utilities : { ...initialUtilities },
+        crewPulseMs: 0, survivors, inventory,
         excavation: data.saveVersion === 1 ? newExcavation(0x46524f53) : slot.excavation }
     }
     const automatic = migrate(data.automatic)

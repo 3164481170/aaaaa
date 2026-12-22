@@ -4,7 +4,7 @@ import { weatherCatalog } from '../data/surface'
 import type { GameState } from '../types/game'
 import type { Facility, UtilityState } from '../types/shelter'
 import { adjacentRooms, footprint } from './construction'
-import { bandAt, Geology, waterExposure } from './geology'
+import { bandAt, cellKey, Geology, waterExposure } from './geology'
 
 export interface LayoutLink {
   kind: 'synergy' | 'exclusion'
@@ -78,7 +78,7 @@ export function surveyUtilitySites(state: Readonly<GameState>, geology: Geology)
   return water
 }
 
-export function forecastGrid(state: Readonly<GameState>, geology: Geology, exposedWater: number): GridForecast {
+export function forecastGrid(state: Readonly<GameState>, geology: Geology, exposedWater: number, labor: Readonly<Record<string, number>> = {}): GridForecast {
   const inventory = { ...state.inventory }
   const active = new Set<Facility>()
   const offline: string[] = []
@@ -98,7 +98,8 @@ export function forecastGrid(state: Readonly<GameState>, geology: Geology, expos
     }
     inventory.diesel -= diesel
     inventory.biogas -= gas
-    generated += (rooms.generator.dailyOutput.power ?? 0) + (room.level === 2 ? 9 : 0)
+    generated += Math.floor(((rooms.generator.dailyOutput.power ?? 0) + (room.level === 2 ? 9 : 0)) *
+      (labor[cellKey(room.x, room.depth)] ?? 1))
     active.add(room)
   }
 
@@ -130,7 +131,7 @@ export function forecastGrid(state: Readonly<GameState>, geology: Geology, expos
     remaining -= power
     inventory.water -= water
     active.add(room)
-    const factor = outputMultiplier(room, active) * (room.level === 2 ? 1.5 : 1) *
+    const factor = (labor[cellKey(room.x, room.depth)] ?? 1) * outputMultiplier(room, active) * (room.level === 2 ? 1.5 : 1) *
       (room.blueprint === 'mushroom' && dampSite(room, geology) ? 2 : 1)
     for (const key of ['water', 'food', 'materials', 'scrap'] as const) {
       const base = spec.dailyOutput[key] ?? 0

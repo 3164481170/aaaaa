@@ -7,7 +7,7 @@ export interface WorldVariables {
   crewStress: number
 }
 
-export type EventId = 'radioReport' | 'railCoordinates' | 'turbidWater'
+export type EventId = 'radioReport' | 'railCoordinates' | 'turbidWater' | 'crewRelief' | 'silentMess'
 
 export type EventCondition =
   | { kind: 'day'; min: number }

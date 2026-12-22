@@ -16,6 +16,7 @@ export interface LogEntry {
 export interface GameState {
   day: number
   dayProgressMs: number
+  crewPulseMs: number
   speed: Speed
   weather: WeatherId
   inventory: Inventory
