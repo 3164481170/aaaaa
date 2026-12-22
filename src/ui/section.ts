@@ -28,6 +28,7 @@ export class SectionView {
   private map?: Excavation
   private geology?: Geology
   private industry?: IndustryState
+  private surveyOverlay = false
   private mode: SectionMode = 'tunnel'
   private construction?: SectionConstruction
   private zoom = 2
@@ -98,6 +99,8 @@ export class SectionView {
   }
 
   setIndustry(industry: IndustryState) { this.industry = industry }
+
+  setSurveyOverlay(enabled: boolean) { this.surveyOverlay = enabled }
 
   focusDepth(depth: number, x = 0) {
     this.renderer.resize()
@@ -242,7 +245,7 @@ export class SectionView {
     construction?.readout(preview)
     this.renderer.draw(this.map, this.geology, this.camera, time, weather, running, hover,
       this.pointer ? this.selection(this.pointer) : undefined,
-      construction ? { ...construction.roomFrame, preview } : undefined, crew, this.industry)
+      construction ? { ...construction.roomFrame, preview } : undefined, crew, this.industry, this.surveyOverlay)
     this.drawBubbles(crew)
     this.renderReadout(hover ?? this.toCell(this.center), crew)
   }

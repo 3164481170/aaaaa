@@ -88,6 +88,7 @@ app.innerHTML = `
           <div class="map-tools" role="group" aria-label="镜头控制">
             <button type="button" id="zoom-out" aria-label="缩小">−</button>
             <button type="button" id="zoom-in" aria-label="放大">+</button>
+            <button type="button" id="toggle-survey" aria-pressed="false" title="显示全部地质隐患叠加层">地质勘探</button>
             <button type="button" id="surface">回地面</button>
           </div>
         </div>
@@ -203,6 +204,13 @@ byId('open-guide').addEventListener('click', () => guide.reopen())
 byId('surface').addEventListener('click', () => view.home())
 byId('zoom-in').addEventListener('click', () => view.changeZoom(1))
 byId('zoom-out').addEventListener('click', () => view.changeZoom(-1))
+const surveyToggle = byId<HTMLButtonElement>('toggle-survey')
+let surveyEnabled = false
+surveyToggle.addEventListener('click', () => {
+  surveyEnabled = !surveyEnabled
+  surveyToggle.setAttribute('aria-pressed', String(surveyEnabled))
+  view.setSurveyOverlay(surveyEnabled)
+})
 
 let resumeSpeed: Exclude<Speed, 0> = 1
 const isTyping = (target: EventTarget | null) => {
