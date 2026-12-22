@@ -1,3 +1,7 @@
+import { footprint } from '../sim/construction'
+import type { GridForecast, LayoutLink } from '../sim/utilities'
+import type { Facility } from '../types/shelter'
+import { Interiors } from './interiors'
 import { bandAt, cellKey, digDuration, Geology, halfWidth, opening, starterCell } from '../sim/geology'
 import type { Cell, DigJob, Excavation } from '../types/geology'
 import type { WeatherId } from '../types/surface'
@@ -16,6 +20,19 @@ export interface Selection {
   shaft: boolean
 }
 
+export interface BuildPreview {
+  room: Facility
+  issue: string | undefined
+  links: LayoutLink[]
+}
+
+export interface FacilityFrame {
+  rooms: readonly Facility[]
+  grid: GridForecast
+  preview: BuildPreview | undefined
+  selected: Facility | undefined
+}
+
 interface Debris {
   x: number
   depth: number
@@ -26,6 +43,7 @@ interface Debris {
 
 export class ExcavationRenderer {
   private readonly sprites = new Sprites()
+  private readonly interiors = new Interiors()
   private readonly ctx: CanvasRenderingContext2D
   private readonly dust = Array.from({ length: 95 }, (_, i) => ({
     x: (i * 131 + 53) % 997 / 997, y: (i * 41 + 23) % 211 / 211, drift: 1 + i % 5,
@@ -59,7 +77,7 @@ export class ExcavationRenderer {
   }
 
   draw(map: Excavation, geology: Geology, camera: PixelCamera, time: number, weather: WeatherId, running: boolean,
-    hover: Cell | undefined, selection: Selection | undefined) {
+    hover: Cell | undefined, selection: Selection | undefined, facilities?: FacilityFrame) {
     const { width, height } = this.canvas
     const { originX, originY, tile } = camera
     const pixel = tile / 16
@@ -71,6 +89,9 @@ export class ExcavationRenderer {
     if (originY > 0) this.drawSky(camera, time, weather)
 
     const jobs = new Map(map.queue.map((job, index) => [cellKey(job.x, job.depth), index]))
+    const network = facilities ? [...facilities.grid.active] : []
+    const waterMain = network.some(room => room.blueprint === 'cistern')
+    const airMain = network.some(room => room.blueprint === 'filter')
     for (let depth = firstDepth; depth <= lastDepth; depth++) {
       const band = bandAt(depth)
       const previousBand = depth > 0 ? bandAt(depth - 1) : undefined
@@ -87,11 +108,11 @@ export class ExcavationRenderer {
             this.box(left + 3 * pixel, top, 10 * pixel, tile, '#292f29')
             this.ctx.drawImage(this.sprites.ladder(), left, top, tile, tile)
           } else {
-            if ((x + depth) % 4 === 0) this.drawLight(left, top, tile)
-            if (starter && depth === 3) {
-              const furnishing = x < -4 ? 0 : x < 0 ? 1 : x < 5 ? 2 : 3
-              this.ctx.drawImage(this.sprites.furnishing(furnishing), left, top, tile, tile)
-            }
+            const emergency = facilities?.grid.blackout ?? false
+            this.box(left, top + 2 * pixel, tile, pixel, emergency ? '#6c3e38' : '#7a7858')
+            if (waterMain) this.box(left, top + 13 * pixel, tile, pixel, '#657f7a')
+            if (airMain) this.box(left, top + 3 * pixel, tile, pixel, '#697956')
+            if ((x + depth) % 4 === 0) this.drawLight(left, top, tile, emergency)
           }
           if (!starter && rock.risk) {
             if (rock.risk === 'inrush' || rock.risk === 'seepage') {
@@ -123,6 +144,7 @@ export class ExcavationRenderer {
       }
     }
 
+    if (facilities) this.drawFacilities(facilities, camera, time, { firstX, lastX, firstDepth, lastDepth })
     const active = map.queue[0]
     if (active && running && active.x >= firstX && active.x <= lastX &&
       active.depth >= firstDepth && active.depth <= lastDepth) this.emitDebris(time, active)
@@ -136,6 +158,64 @@ export class ExcavationRenderer {
       const h = (Math.abs(selection.start.depth - selection.end.depth) + 1) * tile
       this.box(originX + x * tile, originY + depth * tile, w, h, '#e6c98430')
       this.outline(originX + x * tile, originY + depth * tile, w, h, pixel, p.selection)
+    }
+  }
+
+  private drawFacilities(frame: FacilityFrame, { originX, originY, tile }: PixelCamera, time: number,
+    visible: { firstX: number; lastX: number; firstDepth: number; lastDepth: number }) {
+    const pixel = tile / 16
+    const emergency = frame.grid.blackout
+    for (const room of frame.rooms) {
+      const bounds = footprint(room)
+      if (bounds.x > visible.lastX || bounds.right < visible.firstX ||
+        bounds.depth > visible.lastDepth || bounds.bottom < visible.firstDepth) continue
+      const x = originX + room.x * tile
+      const y = originY + room.depth * tile
+      const width = (bounds.right - bounds.x + 1) * tile
+      const height = (bounds.bottom - bounds.depth + 1) * tile
+      const active = frame.grid.active.has(room)
+      if (room.blueprint !== 'passage') {
+        this.box(x + pixel, y + pixel, width - 2 * pixel, height - 2 * pixel, emergency ? '#302521' : '#242c26')
+        this.box(x + pixel, y + 2 * pixel, width - 2 * pixel, pixel, emergency ? '#683b34' : '#77694e')
+        this.box(x + pixel, y + height - 2 * pixel, width - 2 * pixel, pixel, '#5d5845')
+        this.drawLight(x + Math.floor((width - tile) / (2 * pixel)) * pixel, y - pixel, tile, emergency)
+      }
+      const phase = active ? Math.floor(time / 145) % 4 : 0
+      const sprite = this.interiors.sprite(room.blueprint, active && !emergency, phase)
+      this.ctx.drawImage(sprite, 0, 0, width / pixel, 16, x, y, width, height)
+      if (emergency) this.box(x, y + pixel, width, tile - 2 * pixel, '#84292236')
+      if (room.level === 2) {
+        this.box(x + width - 5 * pixel, y + 2 * pixel, 3 * pixel, pixel, p.brass)
+        this.box(x + width - 5 * pixel, y + 4 * pixel, 3 * pixel, pixel, p.brass)
+      }
+      if (room === frame.selected) this.outline(x, y, width, height, pixel, p.selection)
+    }
+    const preview = frame.preview
+    if (!preview) return
+    const bounds = footprint(preview.room)
+    const x = originX + bounds.x * tile
+    const y = originY + bounds.depth * tile
+    const width = (bounds.right - bounds.x + 1) * tile
+    const height = (bounds.bottom - bounds.depth + 1) * tile
+    this.box(x, y, width, height, preview.issue ? '#a34c464c' : '#96b38249')
+    this.outline(x, y, width, height, pixel, preview.issue ? p.alarm : '#acd19a')
+    const cx = x + width / 2
+    const cy = y + height / 2
+    for (const link of preview.links) {
+      const color = link.kind === 'synergy' ? '#b4dc9e' : '#f28c76'
+      const other = link.neighbor ? footprint(link.neighbor) : undefined
+      if (!other) {
+        this.box(x + 2 * pixel, y + 3 * pixel, 4 * pixel, 2 * pixel, color)
+        continue
+      }
+      const dx = originX + (other.x + other.right + 1) * tile / 2
+      const dy = originY + (other.depth + other.bottom + 1) * tile / 2
+      const steps = Math.max(Math.abs(dx - cx), Math.abs(dy - cy)) / pixel
+      for (let i = 0; i <= steps; i++) {
+        if (i % 5 > 2) continue
+        this.box(cx + Math.round(i * (dx - cx) / (steps * pixel)) * pixel,
+          cy + Math.round(i * (dy - cy) / (steps * pixel)) * pixel, 2 * pixel, 2 * pixel, color)
+      }
     }
   }
 
@@ -163,12 +243,13 @@ export class ExcavationRenderer {
     this.ctx.drawImage(this.sprites.gate(), originX - 8 * pixel, originY - 2 * tile, 2 * tile, 2 * tile)
   }
 
-  private drawLight(x: number, y: number, tile: number) {
+  private drawLight(x: number, y: number, tile: number, emergency = false) {
     const pixel = tile / 16
-    this.ctx.drawImage(this.sprites.lamp(), x, y, tile, tile)
+    if (emergency) this.box(x + 5 * pixel, y + 3 * pixel, 6 * pixel, pixel, '#b04b41')
+    else this.ctx.drawImage(this.sprites.lamp(), x, y, tile, tile)
     for (let row = 0; row < 8; row++) {
       const width = 4 + row
-      this.box(x + Math.floor((16 - width) / 2) * pixel, y + (4 + row) * pixel, width * pixel, pixel, p.amberWash)
+      this.box(x + Math.floor((16 - width) / 2) * pixel, y + (4 + row) * pixel, width * pixel, pixel, emergency ? '#a430303d' : p.amberWash)
     }
   }
 

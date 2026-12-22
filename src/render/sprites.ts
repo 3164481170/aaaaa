@@ -134,34 +134,7 @@ export class Sprites {
     return this.cache.get(`risk-${risk}`, 16, () => riskPixels(risk))
   }
 
-  furnishing(index: number) {
-    return this.cache.get(`furnishing-${index}`, 16, () => {
-      const m = pixels(16)
-      const body = (x: number, y: number, width: number, height: number, color: string) =>
-        block(m, x, y, width, height, color)
-      if (index === 0) {
-        body(2, 7, 12, 7, p.military)
-        body(2, 7, 12, 1, p.steel)
-        body(4, 9, 4, 3, p.ink)
-        body(10, 9, 2, 1, p.lamp)
-      } else if (index === 1) {
-        body(4, 5, 8, 9, '#627367')
-        body(3, 7, 10, 5, '#627367')
-        body(5, 7, 1, 5, '#8b9d87')
-        body(11, 6, 1, 7, '#424e44')
-      } else if (index === 2) {
-        body(1, 10, 14, 3, '#948566')
-        body(1, 9, 4, 2, '#b0aa8b')
-        body(2, 13, 2, 1, p.steel)
-        body(12, 13, 2, 1, p.steel)
-      } else {
-        body(2, 6, 12, 8, '#796047')
-        body(3, 7, 10, 1, p.brass)
-        body(6, 9, 4, 1, '#ae9875')
-      }
-      return m
-    })
-  }
+
 }
 
 function riskPixels(risk: SiteRisk): PixelMatrix {

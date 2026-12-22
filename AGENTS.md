@@ -17,3 +17,4 @@
 1. 运行 `npm run typecheck`（或 `npx tsc --noEmit`）和 `npm run build`，确保零报错。
 2. 更新根目录 `DEVLOG.md`，记录完成项、新增或改动文件、手动验收步骤和下一轮衔接点。
 3. 执行 `git status` 并检查杂项，然后执行 `git add -A`、`git commit -m "Round X: ..."` 和 `git push`，推送至 [项目仓库](https://github.com/3164481170/aaaaa)。
+4. 从实际运行的界面截取本轮预览图，存入 `docs/previews/`，在本轮交付回复中附图。

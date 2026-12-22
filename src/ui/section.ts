@@ -1,11 +1,17 @@
 import { featureNames, hardnessNames, riskNames } from '../data/geology'
 import { ExcavationRenderer } from '../render/ExcavationRenderer'
-import type { PixelCamera, Selection } from '../render/ExcavationRenderer'
+import type { BuildPreview, FacilityFrame, PixelCamera, Selection } from '../render/ExcavationRenderer'
 import { bandAt, digDuration, Geology, halfWidth, opening, queueCapacity, starterCell, validCell } from '../sim/geology'
 import type { Cell, Excavation, ExcavationKind } from '../types/geology'
 import type { WeatherId } from '../types/surface'
 
-type Mode = 'pan' | ExcavationKind
+export type SectionMode = 'pan' | 'build' | 'inspect' | ExcavationKind
+export interface SectionConstruction {
+  roomFrame: Omit<FacilityFrame, 'preview'>
+  preview: (cell: Cell) => BuildPreview
+  interact: (cell: Cell, mode: 'build' | 'inspect') => void
+  readout: (preview: BuildPreview | undefined) => void
+}
 interface Point { x: number; y: number }
 interface Drag {
   id: number
@@ -18,7 +24,8 @@ export class SectionView {
   private readonly renderer: ExcavationRenderer
   private map?: Excavation
   private geology?: Geology
-  private mode: Mode = 'tunnel'
+  private mode: SectionMode = 'tunnel'
+  private construction?: SectionConstruction
   private zoom = 2
   private left = 0
   private top = -3
@@ -85,7 +92,9 @@ export class SectionView {
     this.home(true)
   }
 
-  setMode(mode: Mode) {
+  setConstruction(construction: SectionConstruction) { this.construction = construction }
+
+  setMode(mode: SectionMode) {
     this.mode = mode
     this.drag = undefined
     this.target.dataset.mode = mode
@@ -117,6 +126,11 @@ export class SectionView {
       case 'ArrowRight': this.moveTo(this.targetLeft + 2, this.targetTop); break
       case '+': case '=': this.changeZoom(1); break
       case '-': this.changeZoom(-1); break
+      case 'Enter': {
+        const cell = this.toCell(this.center)
+        if (this.mode === 'build' || this.mode === 'inspect') this.construction?.interact(cell, this.mode)
+        break
+      }
       case 'Escape': this.drag = undefined; break
       default: return
     }
@@ -163,7 +177,7 @@ export class SectionView {
 
   private selection(point: Point): Selection | undefined {
     const start = this.drag?.start
-    if (!start) return
+    if (!start || (this.mode !== 'tunnel' && this.mode !== 'shaft')) return
     const end = this.toCell(point)
     end.x = Math.min(halfWidth, Math.max(-halfWidth, end.x))
     end.depth = Math.max(0, end.depth)
@@ -176,8 +190,13 @@ export class SectionView {
     // 播放平移最后一小段，同时让选择在释放时使用最后的指针坐标。
     if (this.drag.pan) this.move(event)
     const selection = this.selection(point)
+    const dragged = this.drag
     this.drag = undefined
-    if (!selection || this.mode === 'pan') return
+    if (dragged.start && (this.mode === 'build' || this.mode === 'inspect')) {
+      this.construction?.interact(this.toCell(point), this.mode)
+      return
+    }
+    if (!selection || (this.mode !== 'tunnel' && this.mode !== 'shaft')) return
     const { start, end, shaft } = selection
     if (shaft) end.x = start.x
     const count = this.queueDig(start, end, this.mode)
@@ -201,8 +220,12 @@ export class SectionView {
     if (Math.abs(this.targetTop - this.top) < snap) this.top = this.targetTop
     const cell = this.toCell(this.pointer ?? this.center)
     const hover = this.pointer && validCell(cell.x, cell.depth) ? cell : undefined
+    const construction = this.construction
+    const preview = this.mode === 'build' && hover ? construction?.preview(hover) : undefined
+    construction?.readout(preview)
     this.renderer.draw(this.map, this.geology, this.camera, time, weather, running, hover,
-      this.pointer ? this.selection(this.pointer) : undefined)
+      this.pointer ? this.selection(this.pointer) : undefined,
+      construction ? { ...construction.roomFrame, preview } : undefined)
     this.renderReadout(hover ?? this.toCell(this.center))
   }
 

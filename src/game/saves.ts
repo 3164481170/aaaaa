@@ -1,14 +1,17 @@
 import { dayDurationMs, maxLogEntries } from '../data/balance'
 import { initialWorld, events } from '../data/events'
 import { resourceIds } from '../data/resources'
-import { rooms } from '../data/shelter'
+import { initialUtilities, rooms, starterRooms } from '../data/shelter'
 import { weatherCatalog } from '../data/surface'
 import { cellKey, digDuration, digNeighbors, newExcavation, opening, queueCapacity, starterCell, validCell } from '../sim/geology'
 import type { Excavation } from '../types/geology'
+import { footprint, roomGeometry } from '../sim/construction'
+import { batteryCapacity } from '../sim/utilities'
+import type { Facility, RoomId } from '../types/shelter'
 import type { GameState } from '../types/game'
 
 export const storageKey = 'frostline.shelter'
-export const saveVersion = 2
+export const saveVersion = 3
 
 interface SaveData {
   saveVersion: typeof saveVersion
@@ -95,17 +98,48 @@ function isExcavation(value: unknown): value is Excavation {
   return first ? value.progressMs < digDuration(first.depth) : value.progressMs === 0
 }
 
+function readFacilities(value: unknown, map: Excavation): Facility[] | undefined {
+  if (!Array.isArray(value)) return
+  const placed: Facility[] = []
+  const occupied = new Set<string>()
+  for (const raw of value) {
+    if (!isRecord(raw) || typeof raw.blueprint !== 'string' || !Object.hasOwn(rooms, raw.blueprint) ||
+      !finite(raw.x) || !finite(raw.depth) || !validCell(raw.x, raw.depth) ||
+      (raw.level !== 1 && raw.level !== 2) ||
+      (raw.switchedOff !== undefined && (raw.blueprint !== 'generator' || typeof raw.switchedOff !== 'boolean'))) return
+    const room: Facility = { blueprint: raw.blueprint as RoomId, x: raw.x, depth: raw.depth, level: raw.level }
+    if (roomGeometry(map, room)) return
+    const bounds = footprint(room)
+    for (let depth = bounds.depth; depth <= bounds.bottom; depth++) {
+      for (let x = bounds.x; x <= bounds.right; x++) {
+        const key = cellKey(x, depth)
+        if (occupied.has(key)) return
+        occupied.add(key)
+      }
+    }
+    placed.push(room)
+  }
+  return placed
+}
+
 function isGameState(value: unknown): value is GameState {
   if (!isRecord(value)) return false
-  const { inventory } = value
+  const { inventory, excavation, utilities } = value
+  if (!isExcavation(excavation) || !isRecord(utilities)) return false
+  const placed = readFacilities(value.rooms, excavation)
+  if (!placed || !finite(utilities.charge) || utilities.charge < 0 ||
+    utilities.charge > batteryCapacity(placed) ||
+    !['dust', 'carbonMonoxide', 'heat', 'seepage'].every(key => {
+      const measure = utilities[key]
+      return finite(measure) && measure >= 0 && measure <= 100
+    })) return false
   return natural(value.day) && value.day > 0 &&
     finite(value.dayProgressMs) && value.dayProgressMs >= 0 && value.dayProgressMs < dayDurationMs &&
     (value.speed === 0 || value.speed === 1 || value.speed === 2 || value.speed === 4) &&
     typeof value.weather === 'string' && Object.hasOwn(weatherCatalog, value.weather) &&
     isRecord(inventory) && resourceIds.every(id => finite(inventory[id]) && inventory[id] >= 0) &&
-    Array.isArray(value.rooms) && value.rooms.every(id => typeof id === 'string' && Object.hasOwn(rooms, id)) &&
     Array.isArray(value.survivors) && value.survivors.every(isSurvivor) &&
-    isEventState(value.events) && isExcavation(value.excavation) &&
+    isEventState(value.events) &&
     Array.isArray(value.logs) && value.logs.length <= maxLogEntries &&
     value.logs.every(entry => isRecord(entry) && natural(entry.day) && typeof entry.message === 'string' &&
       typeof entry.kind === 'string' && ['system', 'daily', 'weather', 'alert'].includes(entry.kind))
@@ -117,11 +151,17 @@ export function readSave(): ReadResult {
     if (raw === null) return { ok: true }
     const data: unknown = JSON.parse(raw)
     if (!isRecord(data)) return { ok: false, message: '存档格式损坏。' }
-    if (data.saveVersion !== saveVersion && data.saveVersion !== 1) {
+    if (data.saveVersion !== saveVersion && data.saveVersion !== 1 && data.saveVersion !== 2) {
       return { ok: false, message: '存档版本不兼容。' }
     }
-    const migrate = (slot: unknown) => data.saveVersion === 1 && isRecord(slot)
-      ? { ...slot, excavation: newExcavation(0x46524f53) } : slot
+    const migrate = (slot: unknown) => {
+      if (data.saveVersion === saveVersion || !isRecord(slot) || !Array.isArray(slot.rooms)) return slot
+      const names = slot.rooms
+      const placed = starterRooms.filter(room =>
+        room.blueprint === 'passage' || room.blueprint === 'blastDoor' || names.includes(room.blueprint))
+      return { ...slot, rooms: placed, utilities: { ...initialUtilities },
+        excavation: data.saveVersion === 1 ? newExcavation(0x46524f53) : slot.excavation }
+    }
     const automatic = migrate(data.automatic)
     const manual = migrate(data.manual)
     if (!isGameState(automatic) || (manual !== undefined && !isGameState(manual))) {

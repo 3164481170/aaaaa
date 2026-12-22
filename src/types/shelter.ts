@@ -1,6 +1,22 @@
+import type { Cell } from './geology'
 import type { ResourceAmounts } from './resources'
 
-export type RoomId = 'quarters' | 'generator' | 'cistern' | 'pantry' | 'workshop' | 'digester' | 'greenhouse' | 'shieldedStore'
+export type RoomId = 'passage' | 'blastDoor' | 'pantry' | 'quarters' | 'generator' | 'battery'
+  | 'filter' | 'cistern' | 'greenhouse' | 'mushroom' | 'workshop' | 'infirmary' | 'radio'
+
+export interface Facility extends Cell {
+  blueprint: RoomId
+  level: 1 | 2
+  switchedOff?: boolean
+}
+
+export interface UtilityState {
+  charge: number
+  dust: number
+  carbonMonoxide: number
+  heat: number
+  seepage: number
+}
 
 export interface Drop<Id extends string> {
   resource: Id
@@ -10,9 +26,8 @@ export interface Drop<Id extends string> {
 
 export type AdjacencyRule = {
   room: RoomId
-  distance: number
   reason: string
-} & ({ kind: 'synergy'; outputMultiplier: number } | { kind: 'exclusion' })
+} & ({ kind: 'synergy'; outputMultiplier: number } | { kind: 'exclusion'; restMultiplier: number })
 
 export interface RoomBlueprint {
   name: string
@@ -21,7 +36,9 @@ export interface RoomBlueprint {
   dailyUse: Partial<Record<'power' | 'water' | 'diesel' | 'biogas', number>>
   dailyOutput: ResourceAmounts
   adjacency: readonly AdjacencyRule[]
-  prerequisites: readonly RoomId[]
+  upgrade: { name: string; cost: ResourceAmounts }
+  powerPriority?: number
+  batteryCapacity?: number
 }
 
 export type SurvivorId = string

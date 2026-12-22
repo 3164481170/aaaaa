@@ -4,6 +4,7 @@ import { rooms } from './data/shelter'
 import { weatherCatalog } from './data/surface'
 import { GameStore } from './game/GameStore'
 import type { GameState, LogKind, Speed } from './types/game'
+import { ConstructionPanel, constructionPanel, networkPanel } from './ui/constructionPanel'
 import { SectionView } from './ui/section'
 import './style.css'
 
@@ -27,7 +28,7 @@ app.innerHTML = `
   </header>
   <main>
     <section class="resource-strip" aria-label="基础资源">
-      ${basics.map(id => `<div class="resource"><span>${resources[id].name}</span>
+      ${basics.map(id => `<div class="resource"><span>${id === 'power' ? '电力余量' : resources[id].name}</span>
         <div><strong data-resource="${id}"></strong><small>${resources[id].unit}</small></div></div>`).join('')}
     </section>
     <div class="dashboard">
@@ -58,6 +59,8 @@ app.innerHTML = `
             <button type="button" data-mode="pan" aria-pressed="false">平移</button>
             <button type="button" data-mode="tunnel" aria-pressed="true">挖掘</button>
             <button type="button" data-mode="shaft" aria-pressed="false">竖井</button>
+            <button type="button" data-mode="build" aria-pressed="false">建造</button>
+            <button type="button" data-mode="inspect" aria-pressed="false">设施</button>
           </div>
           <div class="map-tools" role="group" aria-label="镜头控制">
             <button type="button" id="zoom-out" aria-label="缩小">−</button>
@@ -65,6 +68,7 @@ app.innerHTML = `
             <button type="button" id="surface">回地面</button>
           </div>
         </div>
+        ${constructionPanel}
         <div class="viewport">
           <div class="view-label"><span class="signal" aria-hidden="true"></span> 地质剖面 <span class="view-station">/ 07</span></div>
           <canvas id="section" tabindex="0" role="region" data-mode="tunnel" aria-label="避难所地质剖面" aria-describedby="map-help"></canvas>
@@ -77,6 +81,7 @@ app.innerHTML = `
         <div class="room-list" id="rooms" aria-label="已登记设施"></div>
       </section>
       <aside class="sidebar" aria-label="避难所状态">
+        ${networkPanel}
         <section class="panel roster">
           <div class="panel-head"><h2>驻站人员</h2><span id="headcount"></span></div>
           <ul id="survivors"></ul>
@@ -111,13 +116,15 @@ const notice = byId('notice')
 const store = new GameStore(message => { notice.textContent = message })
 const view = new SectionView(byId<HTMLCanvasElement>('section'), byId('survey'), byId('job-status'),
   (start, end, kind) => store.excavate(start, end, kind), message => { notice.textContent = message })
+const construction = new ConstructionPanel(app, store, view)
 const modeButtons = [...app.querySelectorAll<HTMLButtonElement>('button[data-mode]')]
 for (const button of modeButtons) {
   button.addEventListener('click', () => {
     const mode = button.dataset.mode
-    if (mode !== 'pan' && mode !== 'tunnel' && mode !== 'shaft') return
+    if (mode !== 'pan' && mode !== 'tunnel' && mode !== 'shaft' && mode !== 'build' && mode !== 'inspect') return
     for (const option of modeButtons) option.setAttribute('aria-pressed', String(option === button))
     view.setMode(mode)
+    construction.setMode(mode)
   })
 }
 byId('surface').addEventListener('click', () => view.home())
@@ -143,6 +150,7 @@ const values = resourceIds.map(id => [id, app.querySelector<HTMLElement>(`[data-
 let currentWeather: GameState['weather'] = 'overcast'
 let running = true
 let lastDay = 0
+let lastGrid: GameStore['grid'] | undefined
 let lastLog: GameState['logs'][number] | undefined
 
 function renderSnapshot(state: Readonly<GameState>) {
@@ -153,9 +161,9 @@ function renderSnapshot(state: Readonly<GameState>) {
   const forecast = weatherCatalog[state.weather]
   weather.textContent = forecast.name
   conditions.textContent = `${forecast.temperature} ℃　/　${forecast.radiation.toFixed(1)} μSv/h`
-  roomList.replaceChildren(...state.rooms.map(id => {
+  roomList.replaceChildren(...state.rooms.map(room => {
     const cell = document.createElement('span')
-    cell.textContent = rooms[id].name
+    cell.textContent = rooms[room.blueprint].name
     return cell
   }))
 
@@ -192,12 +200,19 @@ function renderSnapshot(state: Readonly<GameState>) {
 
 store.subscribe(state => {
   view.setMap(state.excavation)
+  if (lastGrid !== store.grid) {
+    lastGrid = store.grid
+    construction.update(state)
+  }
   running = state.speed !== 0
   for (const [id, element] of values) {
-    const value = amount.format(state.inventory[id])
+    const quantity = id === 'power'
+      ? Math.max(0, store.grid.generated + state.utilities.charge - store.grid.requested)
+      : state.inventory[id]
+    const value = amount.format(quantity)
     if (element.textContent !== value) {
       element.textContent = value
-      element.classList.toggle('depleted', state.inventory[id] === 0)
+      element.classList.toggle('depleted', quantity === 0)
     }
   }
   if (lastDay !== state.day || lastLog !== state.logs[0]) renderSnapshot(state)

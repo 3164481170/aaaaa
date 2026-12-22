@@ -134,11 +134,17 @@ export function planDig(map: Excavation, start: Cell, end: Cell, kind: Excavatio
 
 export function digDuration(depth: number) { return 500 + bandAt(depth).hardness * 360 }
 
+export function waterExposure(risk: SiteRisk | undefined): number {
+  if (risk === 'inrush') return 3
+  return risk === 'seepage' ? 1 : 0
+}
+
 export function advanceDig(map: Excavation, geology: Geology, inventory: Inventory, elapsedMs: number,
-  report: (message: string) => void): number {
-  if (!map.queue.length) return 0
+  report: (message: string) => void): { completed: number; water: number } {
+  if (!map.queue.length) return { completed: 0, water: 0 }
   map.progressMs += elapsedMs
   let completed = 0
+  let water = 0
   while (completed < map.queue.length) {
     const job = map.queue[completed]!
     const duration = digDuration(job.depth)
@@ -154,10 +160,11 @@ export function advanceDig(map: Excavation, geology: Geology, inventory: Invento
       }
     }
     const rock = geology.rock(job.x, job.depth)
+    water += waterExposure(rock.risk)
     if (rock.risk) report(`第 ${job.depth} 层 · ${riskNames[rock.risk]}，已标记施工现场。`)
     completed++
   }
   if (completed) map.queue.splice(0, completed)
   if (!map.queue.length) map.progressMs = 0
-  return completed
+  return { completed, water }
 }
